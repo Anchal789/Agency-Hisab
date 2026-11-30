@@ -121,5 +121,30 @@ export async function getFundTransfer(input: { transactionId: string }) {
     inEntryId: string | null
     createdBy: string | null
     createdAt: unknown
+    reversedByTransactionId: string | null
+    reverseReason: string | null
+    reversedBy: string | null
+    reversedAt: unknown
+    reversalOf: string | null
+  }
+}
+
+export async function reverseFundTransfer(input: {
+  idempotencyKey: string
+  originalTransactionId: string
+  reason: string
+  confirmPhrase: 'REVERSE'
+}) {
+  const callable = httpsCallable(getFirebase().functions, 'reverseFundTransfer')
+  const result = await callable(input)
+  return result.data as {
+    ok: true
+    reused: boolean
+    originalTransactionId: string
+    reversalTransactionId: string
+    amountPaise: number
+    businessDate: string
+    sourceAccountId: string
+    destinationAccountId: string
   }
 }

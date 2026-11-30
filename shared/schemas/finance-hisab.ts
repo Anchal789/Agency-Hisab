@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { normalizeWhitespace } from '../models/customer'
 
 const isoDateSchema = z
   .string()
@@ -49,3 +50,17 @@ export const createFundTransferSchema = z.object({
 export const getFundTransferSchema = z.object({
   transactionId: uuidLikeSchema,
 })
+
+export const reverseFundTransferSchema = z.object({
+  idempotencyKey: uuidLikeSchema,
+  originalTransactionId: uuidLikeSchema,
+  reason: z
+    .string()
+    .trim()
+    .min(3, 'Enter a reason.')
+    .max(500)
+    .transform((value) => normalizeWhitespace(value)),
+  confirmPhrase: z.literal('REVERSE'),
+})
+
+export type ReverseFundTransferInput = z.infer<typeof reverseFundTransferSchema>

@@ -14,6 +14,8 @@ export const FINANCIAL_ENTRY_CLASSES = [
   'expense',
   'fund_transfer_out',
   'fund_transfer_in',
+  'fund_transfer_reversal_debit',
+  'fund_transfer_reversal_credit',
   'owner_contribution',
   'owner_loan_received',
   'owner_withdrawal',
@@ -134,6 +136,23 @@ export function fundTransferOutLedgerId(transactionId: string): string {
 
 export function fundTransferInLedgerId(transactionId: string): string {
   return `${transactionId}_fund_transfer_in`
+}
+
+export function fundTransferReversalTransactionId(originalTransactionId: string): string {
+  return `${originalTransactionId}_reversal`
+}
+
+export function fundTransferReversalDebitLedgerId(originalTransactionId: string): string {
+  return `${originalTransactionId}_reversal_fund_transfer_reversal_debit`
+}
+
+export function fundTransferReversalCreditLedgerId(originalTransactionId: string): string {
+  return `${originalTransactionId}_reversal_fund_transfer_reversal_credit`
+}
+
+/** Deterministic audit document id for a fund-transfer reversal. */
+export function fundTransferReversalAuditId(originalTransactionId: string): string {
+  return `${originalTransactionId}_fund_transfer_reversed_audit`
 }
 
 export type FinancialLedgerDoc = {

@@ -52,9 +52,12 @@ export function getFirebase(): FirebaseServices {
   const storage = getStorage(app)
 
   if (import.meta.env.VITE_USE_EMULATORS === 'true' && !globalThis.__HISAB_EMULATORS__) {
-    connectAuthEmulator(auth, 'http://127.0.0.1:9099', { disableWarnings: true })
-    connectFirestoreEmulator(db, '127.0.0.1', 8081)
-    connectFunctionsEmulator(functions, '127.0.0.1', 5001)
+    const authPort = import.meta.env.VITE_AUTH_EMULATOR_PORT || '9099'
+    const firestorePort = Number(import.meta.env.VITE_FIRESTORE_EMULATOR_PORT || 8081)
+    const functionsPort = Number(import.meta.env.VITE_FUNCTIONS_EMULATOR_PORT || 5001)
+    connectAuthEmulator(auth, `http://127.0.0.1:${authPort}`, { disableWarnings: true })
+    connectFirestoreEmulator(db, '127.0.0.1', firestorePort)
+    connectFunctionsEmulator(functions, '127.0.0.1', functionsPort)
     connectStorageEmulator(storage, '127.0.0.1', 9199)
     globalThis.__HISAB_EMULATORS__ = true
   }

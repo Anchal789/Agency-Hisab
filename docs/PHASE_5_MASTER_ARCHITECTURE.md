@@ -759,6 +759,8 @@ Use explicit entry classes. At minimum:
 - `expense`
 - `fund_transfer_out`
 - `fund_transfer_in`
+- `fund_transfer_reversal_debit`
+- `fund_transfer_reversal_credit`
 - `owner_contribution`
 - `owner_loan_received`
 - `owner_withdrawal`
@@ -1202,6 +1204,60 @@ A transfer requires:
 - Idempotency key.
 
 A transfer to the same destination must be rejected.
+
+## 46.1 Fund transfer reversal
+
+Only Admin may reverse a posted ordinary fund transfer.
+
+The original transfer business date must be today in `Asia/Kolkata`.
+
+In addition, the original transfer’s trusted server `createdAt` timestamp must fall within the current Asia/Kolkata business day. Eligibility uses server-derived current time and trusted stored timestamps. Client-supplied dates and timestamps must not be trusted.
+
+Past-dated transfers must be rejected by this workflow. Historical Correction is a separate workflow and is not part of this section’s implementation path.
+
+The server must load the original amount, source account, and destination account from the original posted transfer. Client-supplied financial values must not be trusted. Client-supplied financial values must not be trusted.
+The idempotency record must be scoped to the authenticated actor and agency. The request fingerprint must include the authenticated actor UID, original transaction ID, reason, and confirmation phrase. A different actor must not reuse another actor's idempotency result.
+
+Reversal creates compensating entries only:
+
+- Debit the original destination for the original amount.
+- Credit the original source for the original amount.
+
+Use entry classes:
+
+- `fund_transfer_reversal_debit`
+- `fund_transfer_reversal_credit`
+
+Both compensating entries, both balance updates, the reversal transaction document, the original transfer reversal metadata, the audit event, and the idempotency record must be written in one atomic Firestore transaction.
+
+Reversal does not create revenue, expense, customer dues, inventory movements, or Godown transactions.
+
+Original transfer financial ledger entries remain immutable. The original transfer document may receive reversal metadata only (status, reversal references, reason, actor, timestamps).
+
+Reject reversal when:
+
+- The actor is not Admin.
+- The transfer is not a posted ordinary fund transfer.
+- The transfer has already been reversed.
+- The business date is not today in `Asia/Kolkata`.
+- The trusted server `createdAt` is not within the current Asia/Kolkata business day.
+- Either destination balance document is missing or does not match the publication pointer.
+- Either destination requires reconciliation.
+- The original destination’s current balance is less than the original transfer amount.
+- An original ledger entry is missing or does not match the expected amount, account, class, or direction.
+- An original account cannot be resolved by its stored id, or ownership is invalid. Never substitute another account.
+
+Do not permit a negative destination balance for fund transfer reversal.
+
+Inactive destinations may still be reversed if all other eligibility checks pass. Account lookup must use the stored source and destination ids and must include inactive accounts. Do not use an active-only account query.
+
+Reversal requires a mandatory reason and explicit confirmation, including the confirmation phrase `REVERSE`.
+
+Admin authorization and request validation must succeed before any idempotent replay result is returned. Same idempotency key with an identical request returns the original successful result without additional writes. Same key with a different reason or different original transaction id must be rejected. Unauthorized callers must be rejected even when presenting a previously successful idempotency key.
+
+Use deterministic reversal transaction and ledger IDs. One original transfer may have at most one successful reversal, including under concurrent different idempotency keys. Repeated requests must return the original successful result or reject a conflicting retry, and must never double-post ledger entries or audit events.
+
+The reversal transaction and compensating ledger entries use the original transfer’s business date.
 
 ## 47. Owner personal money entering the agency
 
@@ -2521,6 +2577,10 @@ Rejection creates no financial effect.
 **T48 — Fund transfer**
 
 Source debit and destination credit occur once. Profit is unchanged.
+
+**T48b — Fund transfer reversal**
+
+Admin reverses a same-day posted fund transfer once. Same-day eligibility requires both today’s business date and a trusted `createdAt` within the current Asia/Kolkata business day. Compensating debit and credit occur once. Original ledger entries remain unchanged. Profit is unchanged. Configured destination total is conserved. Insufficient destination balance is rejected. Duplicate reversal is rejected, including concurrent different idempotency keys. Non-Admin reversal is rejected. Past-dated reversal is rejected. Idempotent retry does not duplicate ledger lines or audit events.
 
 **T49 — Owner contribution**
 

@@ -144,6 +144,21 @@ export function HisabCashbookPage() {
   )
 }
 
+function transferDetailPath(entry: HisabLedgerEntry): string | null {
+  if (!entry.transactionId) return null
+  const isForward =
+    entry.entryClass === 'fund_transfer_out' || entry.entryClass === 'fund_transfer_in'
+  const isReversal =
+    entry.entryClass === 'fund_transfer_reversal_debit' ||
+    entry.entryClass === 'fund_transfer_reversal_credit'
+  if (!isForward && !isReversal) return null
+  const originalId =
+    isReversal && entry.transactionId.endsWith('_reversal')
+      ? entry.transactionId.slice(0, -'_reversal'.length)
+      : entry.transactionId
+  return `/hisab/transfers/${originalId}`
+}
+
 function LedgerRow({
   entry,
   language,
@@ -156,8 +171,9 @@ function LedgerRow({
   i18nLanguage: string
 }) {
   const signed = entry.direction === 'debit' ? -entry.amountPaise : entry.amountPaise
-  return (
-    <li className="flex items-start justify-between gap-3 px-4 py-3 text-sm">
+  const href = transferDetailPath(entry)
+  const body = (
+    <>
       <div className="min-w-0">
         <p className="font-medium">{entryLabel(entry, t)}</p>
         <p className="text-xs text-muted-foreground">
@@ -174,6 +190,17 @@ function LedgerRow({
       >
         {formatPaise(signed, language)}
       </p>
+    </>
+  )
+  return (
+    <li className="text-sm">
+      {href ? (
+        <Link to={href} className="flex items-start justify-between gap-3 px-4 py-3 hover:bg-muted/40">
+          {body}
+        </Link>
+      ) : (
+        <div className="flex items-start justify-between gap-3 px-4 py-3">{body}</div>
+      )}
     </li>
   )
 }

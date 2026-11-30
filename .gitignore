@@ -15,3 +15,8 @@ Thumbs.db
 *.tsbuildinfo
 service-account*.json
 *-firebase-adminsdk-*.json
+
+# Stage 5F.3 local-only emulator credentials and ephemeral UI fixture dumps
+config/phase5f3-emulator.credentials.local.json
+docs/evidence/_5f3_ui_fixtures.json
+firebase.restore-probe.json

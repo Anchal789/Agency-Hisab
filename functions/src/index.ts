@@ -48,6 +48,7 @@ import {
   listHisabDayLedger,
 } from './finance/main-hisab-reads'
 import { createFundTransfer, getFundTransfer } from './finance/create-fund-transfer'
+import { reverseFundTransfer } from './finance/reverse-fund-transfer'
 
 initializeApp()
 
@@ -94,4 +95,5 @@ export {
   listHisabCashbook,
   createFundTransfer,
   getFundTransfer,
+  reverseFundTransfer,
 }

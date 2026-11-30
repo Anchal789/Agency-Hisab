@@ -2,12 +2,13 @@
 
 **Document:** `docs/PHASE_5F_3_ARCHITECTURE.md`  
 **Project:** Hisab — Miragpur Indane Gas Agency  
-**Status:** Architecture / planning only — **not approved for implementation**  
+**Status:** Architecture decisions **approved** by product owner (2026-11-25). Master architecture amendment prepared but **not yet applied**. Implementation **not authorized**.  
 **Created:** 2026-11-25  
+**Updated:** 2026-11-25 (locked D1–D8 + mandatory clarifications; final review hardenings)  
 **Scope:** Reverse previously posted ordinary fund transfers only  
-**Authority:** `docs/PHASE_5_MASTER_ARCHITECTURE.md` remains authoritative for Phase 5. This document proposes Stage 5F.3 design and lists required owner decisions / master amendments. It does **not** silently override the master architecture.
+**Authority:** `docs/PHASE_5_MASTER_ARCHITECTURE.md` remains authoritative until the owner explicitly applies the amendment in §14.3. This document does **not** silently override the master architecture.
 
-**Do not implement until the product owner explicitly approves this plan (and any required master amendments).**
+**Do not implement until the product owner explicitly approves applying the master amendment and beginning Stage 5F.3 coding.**
 
 ---
 
@@ -31,8 +32,40 @@
 - Customer payments, expenses, salary, accessories, New Connection, or other Phase 5 modules.
 - Transfer charges / fees (not supported by Stage 5F.2).
 - Changes to Phase 5.0 opening publish behavior or Stage 5F.1/5F.2 forward-transfer posting rules.
-- Historical Correction product (Phase 7) — referenced only as the deferred path for ineligible dates.
+- **Historical Correction** (any phase) — past-dated transfers are **rejected** by this workflow; Historical Correction is **not** implemented in 5F.3.
 - Production deploy, production data, emulator wipe of published opening evidence.
+
+---
+
+## 0.1 Locked owner decisions (D1–D8 + mandatory clarifications)
+
+| ID | Decision | Locked value |
+|----|----------|--------------|
+| D1 | Who may reverse | **Admin only**. Staff with `finance.transfer` cannot reverse. |
+| D2 | Date eligibility | **Same business day** in `Asia/Kolkata` only. Historical transfers **rejected**. (See §5.1 / §5.5 for businessDate **and** trusted `createdAt` same-day checks; D2 policy itself unchanged.) |
+| D3 | Insufficient destination balance | **Block**. Never allow negative balances for transfer reversal. |
+| D4 | Reconciliation | **Block** if either original source or destination `needsReconciliation`. |
+| D5 | Inactive destinations | **Allow** reversal if all other checks pass. |
+| D6 | Reversal business date | **Original** transfer `businessDate`. |
+| D7 | Ledger classes | `fund_transfer_reversal_debit`, `fund_transfer_reversal_credit` |
+| D8 | Confirmation phrase | Exact text **`REVERSE`** |
+
+**Additional mandatory rules (locked):**
+
+1. Reversal **reason is mandatory**.
+2. Require an **explicit confirmation step** (UI) plus server `confirmPhrase: 'REVERSE'`.
+3. Only Admin can reverse (reaffirms D1).
+4. One original transfer → **at most one** successful reversal.
+5. Server loads amount, source, and destination **only** from the original transaction. Never trust client-supplied financial values, business dates, or timestamps.
+6. One **atomic** Firestore transaction for all reversal effects.
+7. Preserve original transfer document financial fields and **all original ledger entries** unchanged (metadata-only update on original tx: status / reverse refs / reason / actor).
+8. Check the **current** available balance of the original destination before reversing.
+9. If later activity reduced that destination below the original amount, **reject**.
+10. Reversal must **never** create revenue, expense, customer dues, inventory changes, or Godown transactions.
+11. Historical transfers rejected here; Historical Correction is **outside** Stage 5F.3 and must not be implemented now.
+12. Same-day eligibility (D2) requires **both** `original.businessDate === today` in `Asia/Kolkata` **and** the original’s trusted server `createdAt` falling within the current Asia/Kolkata business day (server-derived “now”; never client clocks).
+13. Admin authorization and request-schema validation occur **before** any idempotent replay result is returned. Idempotency never bypasses authz.
+14. Inactive destinations remain allowed (D5); lookup original accounts by **stored IDs including inactive**. Never use an active-only account query; never substitute another account.
 
 ---
 
@@ -94,54 +127,46 @@ reversalOf: null
 
 Ledger docs already support `reversalOfEntryId`, `relatedTransactionId`, `idempotencyKey`, immutable `contentHash` (via `ledger-write.ts`).
 
-Balance helper `commitBalanceDeltasInTx` currently auto-sets `needsReconciliation` when next balance &lt; 0 (reason default `godown_reversal_overdraw`). Stage 5F.3 must **not** rely on that path for ordinary transfer reverse — see eligibility.
+Balance helper `commitBalanceDeltasInTx` currently auto-sets `needsReconciliation` when next balance &lt; 0 (reason default `godown_reversal_overdraw`). Stage 5F.3 **must not** reach that path: D3 blocks reverse when B would go negative.
 
-### 1.4 Godown reverse pattern (reference only — not automatic copy)
+### 1.4 Godown reverse pattern (reference only)
 
-`reverseGodownSale` (`functions/src/godown/post-godown.ts`):
-
-- **Admin-only** (`requireAdmin`).
-- Same-day business date only (`assertTodayBusinessDate`).
-- Mandatory reason + confirm phrase `DELETE` (schema).
-- Original `status` → `reversed`; reason stored; audit `godown_sale.reversed`.
-- Compensating financial/inventory effects; deterministic reverse IDs for godown finance paths.
-- Negative destination balance allowed **only** for authorized godown unwind (master §38 / T34).
-
-**Important:** Godown reverse is a different product. Transfer reverse must reuse **patterns** (compensating entries, Admin gate, reason, dual confirm, idempotent deterministic IDs) only where justified — not godown-specific cutover/obligation rules.
+`reverseGodownSale`: Admin-only, same-day, mandatory reason + confirm phrase, compensating effects, original status → `reversed`. Transfer reverse reuses patterns only where locked above — not godown cutover/obligation rules.
 
 ### 1.5 Permissions inventory
 
 Existing staff keys: `finance.viewBalances`, `finance.transfer`.  
-Helpers: `canViewHisabBalances`, `canCreateFundTransfer`.  
-**No** `finance.reverseTransfer` (or similar) exists.
+**No** staff reverse key. Stage 5F.3 adds client helper `canReverseFundTransfer(role) => role === 'admin'` only. No new staff permission key.
 
-### 1.6 Cashbook / Main Hisab reads
+### 1.6 Cashbook / Main Hisab reads (current vs required presentation)
 
-`getMainHisabDashboard`, `listHisabDayLedger`, `listHisabCashbook` serialize ledger `entryClass` as opaque strings and translate via `mainHisab.entryClass.*`. New compensating classes need i18n labels. No code assumes only `fund_transfer_out` / `_in` for balances; transfer **detail links** currently trigger only on those two classes.
+Read paths serialize `entryClass` as strings and translate via i18n. Forward deep-links currently fire only for `fund_transfer_out` / `fund_transfer_in`.
 
-### 1.7 Master architecture silence (critical)
+**Required Stage 5F.3 presentation behavior (see §9.3):**
 
-- **§46 Fund transfers** and **T48** define forward transfer only.
-- Entry-class list includes `fund_transfer_out` / `fund_transfer_in` and allows “other explicitly documented compensating entries” (must be documented — not invented silently).
-- General principles (§11.12): reversal = compensating entries, never delete history.
-- Negative balances: only valid authorized **Godown** reversal unwind (§38 / §86 / T34).
+- Original transfer remains visible with **reversed** status.
+- Reversal appears as a **separate compensating** transaction / ledger pair (not a mutation of the original lines).
+- Reversal **debit** visible in the original destination cashbook; **credit** visible in the original source cashbook.
+- Both reversal entries link to the original transfer / reversal detail.
+- Main Hisab must **not** display the reversal as an unrelated new ordinary fund transfer.
+- Distinct EN/HI labels for `fund_transfer_reversal_debit` and `fund_transfer_reversal_credit`.
 
-Therefore Stage 5F.3 **requires owner decisions** and a **precise master amendment** before coding. Stage 5F.2 correctly marked J01–J08 N/A.
+### 1.7 Master architecture gap
+
+§46 / T48 define forward transfer only. Compensating classes require explicit documentation. See §14.3 for the **prepared** amendment (not applied until owner orders it).
 
 ---
 
 ## 2. Exact reversal data model
 
-### 2.1 Proposed new entry classes (requires master amendment)
-
-Document explicitly under master “other compensating entries”:
+### 2.1 Entry classes (locked D7)
 
 | Entry class | Account | Direction | Meaning |
 |-------------|---------|-----------|---------|
 | `fund_transfer_reversal_debit` | Original destination **B** | **debit** | Unwind original `fund_transfer_in` |
 | `fund_transfer_reversal_credit` | Original source **A** | **credit** | Unwind original `fund_transfer_out` |
 
-Rationale: Do not reuse `fund_transfer_out` / `fund_transfer_in` for reverse lines — Main Hisab currently deep-links those classes to the **original** transfer detail and reporting must distinguish reverse from forward.
+Do not reuse forward classes for reverse lines.
 
 ### 2.2 Deterministic IDs
 
@@ -149,11 +174,11 @@ Given original transfer id `T`:
 
 | Artifact | ID |
 |----------|----|
-| Reversal transaction | `fundTransferReversalTransactionId(T)` = `{T}_reversal` |
+| Reversal transaction | `{T}_reversal` |
 | Compensating debit on B | `{T}_reversal_fund_transfer_reversal_debit` |
 | Compensating credit on A | `{T}_reversal_fund_transfer_reversal_credit` |
 
-Helpers to add in `shared/models/finance.ts` (implementation phase):
+Helpers (implementation phase) in `shared/models/finance.ts`:
 
 - `fundTransferReversalTransactionId(originalTransactionId)`
 - `fundTransferReversalDebitLedgerId(originalTransactionId)`
@@ -167,42 +192,43 @@ Helpers to add in `shared/models/finance.ts` (implementation phase):
 type: 'fund_transfer_reversal'
 status: 'posted'
 approval: 'not_required'
-businessDate: <policy — see §5; default proposal = original.businessDate>
+businessDate: <original.businessDate>   // locked D6
 timezone: 'Asia/Kolkata'
-amountsPaise: { amountPaise: X }   // same X as original
+amountsPaise: { amountPaise: X }        // X from original only
 financePayload: {
   originalTransactionId: T,
-  sourceAccountId: A,              // original source (receives credit)
-  destinationAccountId: B,         // original destination (receives debit)
-  sourceName, destinationName,     // snapshot names at reverse time from agency settings
-  reason: string,
+  sourceAccountId: A,                   // from original
+  destinationAccountId: B,              // from original
+  sourceName, destinationName,          // display snapshot at reverse time
+  reason: string,                       // mandatory
   debitEntryId,
   creditEntryId,
   originalOutEntryId,
   originalInEntryId,
 }
 idempotencyKey: string
-createdBy: actorUid
+createdBy: actorUid                     // Admin
 createdAt / updatedAt: server timestamps
 reversalOf: T
 reversedByTransactionId: null
 ```
 
-### 2.4 Original transfer metadata update (allowed; ledger lines untouched)
+### 2.4 Original transfer metadata update
 
-Update `transactions/{T}` **only** with non-financial metadata:
+Update `transactions/{T}` **metadata only**:
 
 ```text
-status: 'reversed'                    // was 'posted'
+status: 'reversed'
 reversedByTransactionId: '{T}_reversal'
-reverseReason: string                 // mirror godown field name style
-reversedAt: serverTimestamp           // optional but recommended
-reversedBy: actorUid                  // optional but recommended
+reverseReason: string
+reversedAt: serverTimestamp
+reversedBy: actorUid
 updatedAt: serverTimestamp
 ```
 
-**Never mutate** original `financialLedger` docs for `{T}_fund_transfer_out` / `{T}_fund_transfer_in`.  
-Set compensating lines’ `reversalOfEntryId` to those original entry IDs.
+**Never mutate** original `financialLedger` docs. Compensating lines set `reversalOfEntryId` to the original out/in entry ids.
+
+Follow live field name `reversedByTransactionId` (already written null by 5F.2), not the alternate `reversedBy` wording in older schema docs.
 
 ### 2.5 Balance effects
 
@@ -211,11 +237,7 @@ Set compensating lines’ `reversalOfEntryId` to those original entry IDs.
 | B (original destination) | −X |
 | A (original source) | +X |
 
-Total configured destination money **unchanged**. No revenue/expense/sale_collection/inventory/dues effects.
-
-### 2.6 Field-name note (schema docs vs code)
-
-`docs/DATABASE_SCHEMA.md` mentions optional `reversedBy`. Live fund-transfer create already writes `reversedByTransactionId`. **Stage 5F.3 follows the live field** `reversedByTransactionId` for consistency with 5F.2 writes. Documentation tidy-up of DATABASE_SCHEMA can be a separate approved docs task.
+Total configured destination money unchanged. No revenue/expense/sale_collection/inventory/dues/Godown effects.
 
 ---
 
@@ -224,21 +246,27 @@ Total configured destination money **unchanged**. No revenue/expense/sale_collec
 ### 3.1 `reverseFundTransfer` (new)
 
 **Region:** `asia-south1`  
-**File (proposed):** `functions/src/finance/reverse-fund-transfer.ts` (or adjacent to create)  
-**Export:** `functions/src/index.ts`
+**Auth:** `requireAdmin(context)`  
+**Proposed file:** `functions/src/finance/reverse-fund-transfer.ts`
 
-**Request (Zod schema proposed in `shared/schemas/finance-hisab.ts`):**
+**Request:**
 
 ```text
 {
-  idempotencyKey: uuidLike,          // client-generated
-  originalTransactionId: uuidLike,   // T
-  reason: string trim min 3 max 500,
-  confirmPhrase: literal 'REVERSE',  // second confirmation token (UI also requires explicit checkbox/step)
+  idempotencyKey: uuidLike,
+  originalTransactionId: uuidLike,
+  reason: string trim min 3 max 500,   // mandatory
+  confirmPhrase: literal 'REVERSE',    // locked D8
 }
 ```
 
-Client does **not** supply amount, accounts, or business date — server loads them from the original posted transfer.
+Client must **not** send amount, sourceAccountId, destinationAccountId, businessDate, or timestamps as authorities. Server loads A, B, X, businessDate, and trusted `createdAt` from the original posted transfer / server clock.
+
+**Pre-transaction gate (mandatory order):**
+
+1. Authenticate and authorize Admin (`requireAdmin`). Unauthorized callers are rejected **even if** they present a previously successful idempotency key.
+2. Validate request schema (including mandatory reason and `confirmPhrase: 'REVERSE'`).
+3. Only then enter idempotency / Firestore transaction logic that may return a replay.
 
 **Success response:**
 
@@ -249,47 +277,41 @@ Client does **not** supply amount, accounts, or business date — server loads t
   originalTransactionId: T,
   reversalTransactionId: '{T}_reversal',
   amountPaise: X,
-  businessDate: string,
+  businessDate: string,                // original businessDate
   sourceAccountId: A,
   destinationAccountId: B,
 }
 ```
 
-**Error codes (HttpsError mapping):**
+**Representative errors:**
 
-| Condition | Code | Message intent |
-|-----------|------|----------------|
-| Unauthenticated / no permission | `unauthenticated` / `permission-denied` | Deny |
-| Schema invalid / missing reason / wrong confirm | `invalid-argument` | Confirm with reason |
-| Opening not published | `failed-precondition` | Opening not published |
-| Original not found | `not-found` | Transfer not found |
-| Wrong type | `failed-precondition` | Not a fund transfer |
-| Already reversed / reversal exists | `failed-precondition` | Already reversed |
-| Not eligible date | `failed-precondition` | Only today’s transfers… |
-| Insufficient balance on B | `failed-precondition` | Insufficient balance… |
-| needsReconciliation (if policy blocks) | `failed-precondition` | Needs reconciliation… |
-| Publication mismatch | `failed-precondition` | Balances do not match publication |
-| Idempotency key reused with different payload | `already-exists` / abort per existing helper | Conflict |
-| Ledger content-hash conflict | `failed-precondition` | Ledger integrity conflict |
+| Condition | Code |
+|-----------|------|
+| Not Admin (including unauthorized idempotency replay attempt) | `permission-denied` |
+| Bad schema / missing reason / wrong phrase | `invalid-argument` |
+| Opening not published | `failed-precondition` |
+| Original missing | `not-found` |
+| Not `fund_transfer` / not `posted` | `failed-precondition` |
+| Already reversed / second reverse | `failed-precondition` |
+| businessDate ≠ today Asia/Kolkata | `failed-precondition` |
+| Trusted `createdAt` not within today’s Asia/Kolkata business day | `failed-precondition` |
+| B balance &lt; X | `failed-precondition` |
+| A or B needsReconciliation | `failed-precondition` |
+| Missing account by stored id / ownership mismatch / portal ownership | `failed-precondition` |
+| Missing or incorrect original ledger entry (amount/account/class/direction) | `failed-precondition` |
+| Publication mismatch / missing balances | `failed-precondition` |
+| Same idempotency key + different reason or different originalTransactionId | abort / conflict (`already-exists` / `failed-precondition` per existing helper pattern) |
+| Ledger hash conflict | `failed-precondition` |
 
-### 3.2 `getFundTransfer` (additive response only)
+### 3.2 `getFundTransfer` (additive only)
 
-Extend return to include (without changing create behavior):
-
-- `reversedByTransactionId`
-- `reversalOf` (always null for originals; present on reverse docs if a get-by-id path is added)
-- `reverseReason`
-- Optionally detect `type === 'fund_transfer_reversal'` **or** add `getFundTransferReversal` — **proposal:** keep `getFundTransfer` for originals only; add lightweight fields so UI can show reversed state. Reversal detail can reuse the same page by loading original id from route and showing linked reversal id.
+Extend response with `reversedByTransactionId`, `reverseReason` (and related reverse metadata) so the detail UI can show reversed state. Do not change create-transfer posting behavior.
 
 ### 3.3 No other new financial callables in 5F.3
 
-Reads remain 5F.1 callables. No owner/portal/approval Functions.
-
 ---
 
-## 4. Permission policy
-
-### Proposed policy (OWNER DECISION REQUIRED — D1)
+## 4. Permission policy (locked D1)
 
 | Actor | Create transfer | Reverse transfer |
 |-------|-----------------|------------------|
@@ -298,65 +320,56 @@ Reads remain 5F.1 callables. No owner/portal/approval Functions.
 | Staff without `finance.transfer` | No | No |
 | Unauthenticated | No | No |
 
-**Justification:** Aligns with AGENTS.md §6 and godown reverse (Admin-only). Creating a transfer redistributes cash; reversing it is a privileged correction. Staff `finance.transfer` remains create-only.
-
-**Implementation shape:**
-
-- Server: `requireAdmin(context)` for `reverseFundTransfer` (same as `reverseGodownSale`), **not** `finance.transfer`.
-- Client: `canReverseFundTransfer(role)` → `role === 'admin'` only.
-- **Do not** add a staff permission key in 5F.3 unless the owner explicitly chooses staff reverse (alternate D1b below).
-
-### Alternate (if owner rejects Admin-only)
-
-**D1b:** Allow Admin **or** staff with a new key `finance.reverseTransfer` (not auto-granted with `finance.transfer`). Still never allow reverse without an explicit reverse permission. Dual confirm + reason still mandatory.
-
-### Not proposed
-
-- “Only the original creator may reverse” — rejected as default: Admin must reverse staff mistakes; creator-only would block Admin ops and complicate audit.
+- Server: `requireAdmin` for `reverseFundTransfer`.
+- Client: `canReverseFundTransfer(role) => role === 'admin'`.
+- No new staff permission key in 5F.3.
+- Creator-only reverse is **not** used; Admin may reverse any eligible transfer.
 
 ---
 
-## 5. Reversal eligibility rules
+## 5. Reversal eligibility rules (locked)
 
-All checks are server-side inside the Firestore transaction (after schema + auth).
+All financial checks are server-side; balance/state checks run inside the Firestore transaction (after Admin auth + schema validation).
 
 ### 5.1 Must pass
 
-1. Financial opening gate `published` and publication pointer present.
-2. Original exists, `type === 'fund_transfer'`, `status === 'posted'`.
-3. `reversedByTransactionId` is null/absent; no existing `transactions/{T}_reversal` with conflicting content.
-4. Amount X = `amountsPaise.amountPaise` is positive integer; accounts A/B present on original payload.
-5. Original ledger lines exist and match expected ids/classes/directions/amount (integrity check).
-6. Both financial balance docs exist and match publication session/generation.
-7. **Date policy (OWNER DECISION D2 — proposed default):** original `businessDate` must equal **today** in `Asia/Kolkata`. Past dates → reject with message directing Historical Correction (Phase 7). Future dates should not exist for posted transfers.
-8. **Balance policy (OWNER DECISION D3 — proposed default):** B’s current `balancePaise` must be ≥ X. **Do not** allow negative destination balance for transfer reverse (master reserves negatives for godown unwind only).
-9. **Reconciliation policy (OWNER DECISION D4 — proposed default):** reject if A or B has `needsReconciliation === true` (same safety bar as create).
-10. Reason mandatory (min 3 chars); `confirmPhrase === 'REVERSE'`.
+1. Actor is Admin (before any replay).
+2. Request schema valid; reason mandatory; `confirmPhrase === 'REVERSE'`.
+3. Gate `published`; publication pointer present.
+4. Original exists; `type === 'fund_transfer'`; `status === 'posted'`.
+5. Not already reversed (`reversedByTransactionId` empty; deterministic `{T}_reversal` absent or same successful content).
+6. Load **X, A, B, businessDate** and trusted server **`createdAt`** from the original only. Never trust client dates/timestamps.
+7. **D2 same-day (unchanged policy; dual check):**  
+   - `original.businessDate === today` in `Asia/Kolkata`, **and**  
+   - original trusted `createdAt` falls within the **current** Asia/Kolkata business day, using server-derived current time.  
+   If either check fails → reject. Do not open Historical Correction UI/API.
+8. Retrieve original source and destination **account documents by their stored IDs**, **including inactive** accounts. Do **not** use an active-only account query. Validate existence and ownership; reject portal / missing ownership; **never substitute** another account. Inactive status alone does not block (D5).
+9. Original ledger lines exist and match expected ids, classes, directions, amount, and accounts.
+10. Both balance docs exist; publication session/generation match.
+11. **D3:** B.`balancePaise` ≥ X. Never post a negative balance.
+12. **D4:** Reject if A or B `needsReconciliation === true`.
 
-### 5.2 Inactive destinations (OWNER DECISION D5 — proposed default)
+### 5.2 Later activity
 
-**Allow** reverse even if A and/or B are now `active === false` in agency settings, provided balance docs still exist.
+If subsequent transfers/collections reduced B below X, reverse is rejected. No multi-hop unwind. No overdraw.
 
-**Justification:** Inactivation must not trap posted money that needs same-day unwind. Forward create continues to reject inactive accounts.
+### 5.3 At most one successful reversal
 
-**Alternate D5b:** Require both active — Admin must reactivate before reverse.
+Deterministic `{T}_reversal` + original status/metadata + idempotency. Concurrent requests with **different** idempotency keys must still produce **exactly one** successful reversal. Second successful compensating pair is impossible. Retries must never duplicate ledger entries or audit events.
 
-### 5.3 Later transfers / changed balances
+### 5.4 Business date on compensating entries (D6)
 
-If after original A→B transfer, later activity drained B below X, reverse is **blocked** under D3 until B has sufficient funds (e.g. another transfer restores B). Stage 5F.3 does **not** invent automatic multi-hop unwind or forced overdraw.
+Both compensating ledger lines and the reversal transaction use **original.businessDate**.
 
-### 5.4 Double reverse / concurrent reverse
+### 5.5 Same-day timestamp eligibility (clarifies D2; does not change D2)
 
-- Deterministic reversal id + original `status`/`reversedByTransactionId` + idempotency record.
-- Second call: if already reversed with same idempotency hash → replay success (`reused: true`); if already reversed with different request → failed-precondition; concurrent writers serialize in Firestore transaction.
+| Check | Source of truth | Rule |
+|-------|-----------------|------|
+| Business date | Stored `original.businessDate` | Must equal server-computed today in `Asia/Kolkata` |
+| Creation instant | Trusted stored server `createdAt` on original transfer | Must fall within the current Asia/Kolkata business day relative to server “now” |
+| Client clocks / client dates | Not trusted | Ignored |
 
-### 5.5 Business date on compensating entries (OWNER DECISION D6 — proposed default)
-
-Use **original transfer `businessDate`** for both compensating ledger lines and the reversal transaction doc.
-
-**Justification:** Same-day policy means this equals today when eligible; cashbook for that business day shows transfer + reverse as a closed pair; matches godown reverse using the sale’s businessDate.
-
-**Alternate D6b:** Always stamp reverse with “today” even if original were historical (only relevant if D2 is relaxed).
+Reject when business date and creation timestamp do **not both** satisfy same-day eligibility (e.g. today’s `businessDate` with previous-day `createdAt`, or post–Asia/Kolkata-midnight attempts against yesterday’s transfer).
 
 ---
 
@@ -364,109 +377,128 @@ Use **original transfer `businessDate`** for both compensating ledger lines and 
 
 ### Example 1 — Successful reverse
 
-Opening / prior balances: A = 100_000, B = 50_000.  
-Transfer T: A→B of 10_000.
+A = 100_000, B = 50_000 → transfer T A→B 10_000 → A = 90_000, B = 60_000.  
+Reverse: B debit `fund_transfer_reversal_debit` 10_000; A credit `fund_transfer_reversal_credit` 10_000 → A = 100_000, B = 50_000. Total conserved. Original lines unchanged.
 
-After transfer: A = 90_000, B = 60_000.  
-Ledger: A debit `fund_transfer_out` 10_000; B credit `fund_transfer_in` 10_000.
+### Example 2 — Insufficient B
 
-Reverse T:
-
-- B debit `fund_transfer_reversal_debit` 10_000  
-- A credit `fund_transfer_reversal_credit` 10_000  
-- Balances: A = 100_000, B = 50_000  
-- Configured total unchanged  
-- Original lines unchanged; T.status = `reversed`
-
-### Example 2 — Insufficient funds on B
-
-After T, another transfer moves 55_000 out of B → B = 5_000.  
-Reverse T of 10_000 → **reject** (D3). No ledger writes.
+Later activity leaves B = 5_000; reverse of 10_000 → **reject**. No writes.
 
 ### Example 3 — Already reversed
 
-Second reverse → **reject** or idempotent replay if same key/hash. Never second compensating pair.
+Second reverse → reject (or same-key idempotent replay). Never a second compensating pair.
 
-### Example 4 — Non-effects
+### Example 4 — Historical date
 
-`sale_collection` count, inventory balances, customer dues, portal balance, owner loan — **unchanged**.
+Original `businessDate` &lt; today → **reject**. No Historical Correction implementation.
+
+### Example 5 — Same-day businessDate, previous-day createdAt
+
+`businessDate === today` but trusted `createdAt` is on the previous Asia/Kolkata business day → **reject**.
+
+### Example 6 — Non-effects
+
+`sale_collection` count, inventory, customer dues, portal, owner loan, Godown txs — unchanged.
 
 ---
 
 ## 7. Atomic transaction sequence
 
-Single `db.runTransaction` after pre-tx auth, schema parse, gate/publication/agency reads (agency settings may be read outside or inside; accounts inactivity check uses agency settings — if D5 allows inactive, settings read is for names only).
+**Outside** the Firestore transaction (mandatory first):
 
-**Inside transaction (order):**
+1. `requireAdmin` — reject unauthorized before any replay.
+2. Schema validation — reject invalid reason / confirmPhrase before any replay.
+3. Optional non-authoritative reads for gate/publication/agency settings (names); eligibility money checks still re-validated inside the transaction.
 
-1. Idempotency: `assertIdempotentOrReplay` for `idempotencyKey` + request hash (hash includes originalTransactionId + reason + confirmPhrase).
-2. Read original `transactions/{T}`; validate type/status/not already reversed.
-3. Read `transactions/{T}_reversal` if present → replay or conflict.
-4. Read original ledger lines by deterministic ids; verify class/direction/amount/account.
-5. `prepareBalanceDocsInTx` for A and B; publication match; D3/D4 checks.
-6. `prepareLedgerLinesInTx` for debit B + credit A with `reversalOfEntryId` set; handle same-hash replay.
-7. **Writes:**  
-   - `commitLedgerLinesInTx`  
-   - `commitBalanceDeltasInTx` with deltas `B: -X`, `A: +X`, `allowNegative` omitted/false  
-   - `tx.set` reversal transaction doc  
-   - `tx.update` original: status/reversedBy/reason/actor/timestamps  
-   - `tx.set` audit log  
-   - `writeIdempotencyInTx`
+**Inside** a single `db.runTransaction` — **all reads before any writes**:
 
-Failed transaction ⇒ no partial commit (Firestore transactional guarantee).
+**Reads / validates:**
+
+1. Idempotency record for `idempotencyKey` + request content hash (`originalTransactionId` + `reason` + `confirmPhrase`).  
+   - Same key + identical request after prior success → return original successful result **without additional writes** (no second ledger lines, no second audit).  
+   - Same key + different reason → **reject**.  
+   - Same key + different `originalTransactionId` → **reject**.
+2. Read and validate the **original transaction** (type, status, payload, amounts, businessDate, trusted `createdAt`, reversal pointer/status).
+3. Enforce dual same-day checks (§5.5).
+4. Read the **deterministic reversal transaction** doc `{T}_reversal` (absent / same success / conflict).
+5. Validate original reversal pointer/status inside the transaction (`status === 'posted'`, `reversedByTransactionId` empty unless this is a same-content replay path).
+6. Read **both original ledger entries**; verify ids/class/direction/amount/account.
+7. Read **both original balance documents**; publication match; D3/D4.
+8. Resolve account records by **stored A/B ids including inactive**; existence/ownership; never substitute; never active-only filter.
+9. Prepare compensating ledger lines with `reversalOfEntryId` (still read-phase preparation).
+
+**Writes (atomic commit only after all reads succeed):**
+
+10. Commit both compensating ledger entries.
+11. Apply both balance changes (B −X, A +X; never negative).
+12. Create/set reversal transaction document.
+13. Update original transfer **metadata only** (status, reverse refs, reason, actor, timestamps).
+14. Write **one** audit event `finance.fund_transfer_reversed` (retries/replays must not create a second audit).
+15. Write idempotency record.
+
+Failed transaction ⇒ no partial effects. Concurrent different keys ⇒ still exactly one successful reversal.
 
 ---
 
 ## 8. Idempotency strategy
 
+Admin authorization and request-schema validation are required **before** returning any idempotent replay result. No idempotency replay may bypass authentication or authorization.
+
 | Mechanism | Role |
 |-----------|------|
-| Client `idempotencyKey` | Retry-safe network replay |
-| Request content hash | Detect same key with altered reason/id |
-| Deterministic `{T}_reversal` | One reversal document per original |
-| Deterministic ledger ids | One compensating pair per original |
-| Original `status` + `reversedByTransactionId` | Fast duplicate guard |
+| Admin auth + schema **before** replay | No unauthorized or invalid replay |
+| Client `idempotencyKey` | Network retry safety |
+| Request content hash | Detect same key with altered reason or originalTransactionId |
+| Deterministic `{T}_reversal` | At most one reversal doc |
+| Deterministic ledger ids | At most one compensating pair |
+| Original `status` + `reversedByTransactionId` | Duplicate guard across different keys |
 | Ledger `contentHash` | Integrity / same-hash no-op |
+| Single audit on first success | Retries must not duplicate audit events |
 
-Retry with **same** key after success → `{ ok: true, reused: true, ... }`.  
-Retry that would create a second reverse → hard fail.
+| Case | Result |
+|------|--------|
+| Same key + identical request after success | Return original successful result; **no additional writes** (`reused: true`) |
+| Same key + different reason | **Reject** |
+| Same key + different originalTransactionId | **Reject** |
+| Unauthorized caller with a previously successful key | **Reject** (`permission-denied`) |
+| Different key after success on same T | **Reject** already reversed (exactly one success) |
 
 ---
 
 ## 9. UI workflow
 
-### 9.1 Entry points
+### 9.1 Entry
 
-- Primary: `FundTransferDetailPage` for a **posted, eligible** transfer — show **Reverse transfer** only if `canReverseFundTransfer` (Admin) and client-side date eligibility hint (server remains authoritative).
-- Main Hisab / cashbook: continue linking forward classes to detail; add labels for new reversal classes; optionally link reversal lines to original detail (`reversalOf` / transactionId).
+`FundTransferDetailPage` for posted eligible transfers: **Reverse transfer** visible to Admin only. Server remains authoritative for eligibility (including dual same-day checks).
 
-### 9.2 Confirmation UX (design)
+### 9.2 Confirmation (mandatory)
 
-Mirror godown dual-confirm spirit:
-
-1. Show impact preview: A/B names, amount, business date, resulting balances (client estimate; server authoritative).
+1. Impact preview (estimated; server authoritative).
 2. Mandatory reason field.
-3. Explicit second confirmation: typed phrase `REVERSE` (matches schema) **and** a checkbox “I understand this cannot be undone except by Historical Correction later.”
-4. Pending disable on submit; toast success/failure; navigate to detail showing `status: reversed` + link to reversal id.
-5. Desktop and mobile: same flow; stacked form; no hover-only actions; large tap targets for confirm.
+3. Explicit confirmation step (checkbox / second screen) **and** typed phrase `REVERSE`.
+4. Submit disabled until reason + confirmation satisfied; pending disable in flight.
+5. Success: toast + detail shows `reversed` + reversal id; Reverse disabled.
+6. Desktop and mobile (~390×844) both supported.
 
-### 9.3 Detail after reverse
+### 9.3 Cashbook and Main Hisab presentation (required)
 
-Show badge `reversed`, reason, reversal transaction id, disable Reverse button. Original out/in ledger hint remains. Cashbook for that date shows four lines for the pair (out, in, reversal debit, reversal credit).
+| Surface | Required behavior |
+|---------|-------------------|
+| Original transfer detail / history | Remains visible with **reversed** status, reason, and reversal reference |
+| Reversal | Appears as a **separate compensating** transaction (distinct type/classes), not an edit of the original lines |
+| Destination cashbook (B) | Shows original `fund_transfer_in` **and** compensating `fund_transfer_reversal_debit` |
+| Source cashbook (A) | Shows original `fund_transfer_out` **and** compensating `fund_transfer_reversal_credit` |
+| Links | Both reversal ledger entries link to the original transfer / reversal detail |
+| Main Hisab day activity | Must **not** present the reversal as an unrelated new ordinary fund transfer; use distinct reverse labels/classes and link to the original/reversal detail |
+| i18n | Distinct English and Hindi labels for both reverse entry classes and reverse UI copy |
 
-### 9.4 i18n
+### 9.4 Routes
 
-Add EN/HI strings for reverse UI and `mainHisab.entryClass.fund_transfer_reversal_debit` / `_credit`.
-
-### 9.5 Routes
-
-No new route required if detail page handles reversed state. Optional: `/hisab/transfers/:transactionId/reverse` as wizard — **proposal:** modal/section on detail page to minimize surface area.
+Prefer reverse section/modal on existing detail page. No owner/portal routes.
 
 ---
 
 ## 10. Audit requirements
-
-New audit action:
 
 ```text
 action: 'finance.fund_transfer_reversed'
@@ -481,7 +513,9 @@ reason
 createdAt
 ```
 
-Preserve existing `finance.fund_transfer_created` audits unchanged.
+Exactly **one** audit event for a successful reversal. Idempotent retries with the same key and identical request must **not** create additional audit events.
+
+Do not alter existing `finance.fund_transfer_created` audits.
 
 ---
 
@@ -489,166 +523,290 @@ Preserve existing `finance.fund_transfer_created` audits unchanged.
 
 | Scenario | Handling |
 |----------|----------|
-| Two Admins reverse same T | First commits; second sees reversed / existing reversal → fail or idempotent replay |
-| Network retry | Same idempotency key → reused true |
-| Insufficient B mid-flight | Transaction aborts; balances unchanged |
-| Emulator crash mid-tx | No partial ledger (transactional); safe retry |
-| Altered originalTransactionId | not-found / wrong type |
-| Staff / unauthorized | permission-denied before tx |
-| Opening unpublished | failed-precondition |
-| needsReconciliation (D4) | failed-precondition |
-| Inactive (if D5b chosen) | failed-precondition |
+| Two Admins reverse same T, different idempotency keys | Exactly **one** successful reversal; loser rejects already-reversed / conflict |
+| Network retry same key + identical body | `reused: true`; no duplicate ledger or audit |
+| Same key + changed reason / originalTransactionId | Reject |
+| Unauthorized replay of a successful key | `permission-denied` |
+| B insufficient | Abort; no writes |
+| businessDate not today **or** `createdAt` not in today’s Asia/Kolkata day | Reject; no Historical Correction path |
+| After Asia/Kolkata midnight vs yesterday’s transfer | Reject (same-day fails) |
+| Staff / non-Admin | `permission-denied` before replay |
+| needsReconciliation | Reject |
+| Inactive A and/or B | Allowed if other checks pass; lookup by stored ids including inactive |
+| Missing / incorrect original ledger | Reject |
+| Ownership mismatch / missing account | Reject; never substitute |
+| Emulator crash mid-tx | No partial commit; safe retry |
 
-**Explicit non-goal for 5F.3:** fault-injection of mid-write kill (5F.2 G08 still deferred / unsafe against published opening).
+G08-style mid-write kill injection remains out of scope / unsafe against published opening (same stance as 5F.2).
 
 ---
 
-## 12. Detailed test matrix
+## 12. Detailed test matrix (updated)
 
-### 12.1 Unit (shared rules / id helpers / schema)
-
-| ID | Case |
-|----|------|
-| U01 | Deterministic reversal ids stable |
-| U02 | Schema rejects short reason / wrong confirmPhrase |
-| U03 | `canReverseFundTransfer` Admin yes / staff no (D1) |
-| U04 | Entry class constants include new compensating classes |
-
-### 12.2 Emulator integration (Functions + Auth + Firestore)
+### 12.1 Unit
 
 | ID | Case | Expect |
 |----|------|--------|
-| E01 | Happy path full reverse | Debit B, credit A, balances restored, total conserved |
-| E02 | Directions/classes correct | As §2.1 |
-| E03 | Original ledger bytes unchanged | contentHash/fields identical |
-| E04 | Original status reversed + reversedBy set | |
-| E05 | Reversal appears in both cashbooks | listHisabCashbook A and B |
-| E06 | Reversal appears in Main Hisab day activity | For businessDate |
-| E07 | Second reverse rejected | |
-| E08 | Concurrent duplicate reversals | One success; other fail/replay |
-| E09 | Insufficient destination (B) balance | Reject; no writes |
-| E10 | Inactive destination | Per D5 decision |
-| E11 | needsReconciliation on A or B | Per D4 |
-| E12 | Unauthorized / staff with finance.transfer | Deny reverse |
-| E13 | Staff without finance.transfer | Deny |
-| E14 | Missing/short reason | invalid-argument |
-| E15 | Invalid / non-transfer id | not-found / failed-precondition |
-| E16 | Idempotent retry same key | reused true; one pair of lines |
-| E17 | Different key after success | Reject already reversed |
-| E18 | sale_collection count unchanged | Snapshot compare |
-| E19 | Inventory balances unchanged | Spot-check fixtures |
-| E20 | Past businessDate reverse | Reject under D2 |
-| E21 | Publication pointer preserved | session/gen match Phase 5.0 evidence ids |
-| E22 | Configured destination total conserved | Sum active receiving accounts |
+| U01 | Deterministic reversal ids | Stable helpers |
+| U02 | Schema rejects short/missing reason | Fail |
+| U03 | Schema rejects confirmPhrase ≠ `REVERSE` | Fail |
+| U04 | `canReverseFundTransfer` Admin yes / staff no | Locked D1 |
+| U05 | Entry class constants include both reverse classes | Present |
+| U06 | Same-day helper: businessDate + trusted createdAt vs Asia/Kolkata today | Accept only when both match; reject previous-day createdAt |
+
+### 12.2 Emulator integration
+
+| ID | Case | Expect |
+|----|------|--------|
+| E01 | Successful full reverse | Debit B, credit A; balances restored |
+| E02 | Correct directions and entry classes | D7 classes |
+| E03 | Correct balance deltas | B −X, A +X |
+| E04 | Configured destination total conserved | Pre/post sum equal |
+| E05 | Original ledger entries unchanged | contentHash/fields identical |
+| E06 | Reversal in both cashbooks | A and B |
+| E07 | Reversal in Main Hisab day activity | On original businessDate |
+| E08 | Second reverse rejected | At most one success |
+| E09 | Concurrent duplicate reversals | One success; other fail/replay |
+| E10 | Insufficient destination (B) balance | Reject; no writes |
+| E11 | Inactive destination(s) | **Allow** when other checks pass |
+| E12 | needsReconciliation on A | Reject |
+| E13 | needsReconciliation on B | Reject |
+| E14 | Unauthenticated | Deny |
+| E15 | Staff with `finance.transfer` | Deny reverse |
+| E16 | Staff without `finance.transfer` | Deny |
+| E17 | Missing / short reason | `invalid-argument` |
+| E18 | Wrong confirmPhrase | `invalid-argument` |
+| E19 | Invalid / non-transfer / altered id | not-found / failed-precondition |
+| E20 | Client-supplied amount/accounts ignored | Server uses original only (call with mismatched extras if schema strips; assert server amounts) |
+| E21 | Idempotent retry same key | `reused: true`; still one pair |
+| E22 | Different key after success | Reject already reversed |
+| E23 | Failed tx leaves no partial effects | Abort mid-check path / constraint |
+| E24 | Original transfer history still readable | getFundTransfer shows reversed metadata |
+| E25 | Past businessDate | Reject; no Historical Correction side effects |
+| E26 | sale_collection count unchanged | Snapshot |
+| E27 | Inventory unchanged | Spot-check |
+| E28 | No new Godown / revenue / expense / dues docs | Assert absence |
+| E29 | Publication pointer preserved | Phase 5.0 session/gen |
+| E30 | Same-day eligible with inactive accounts | Allow per D5 |
+| E31 | Previous-day trusted `createdAt` with today’s `businessDate` | Reject (dual same-day fails) |
+| E32 | Same idempotency key with changed reason | Reject; no second write |
+| E33 | Same idempotency key with changed originalTransactionId | Reject |
+| E34 | Inactive **source** account only | Allow when other checks pass; lookup by stored id |
+| E35 | Inactive **destination** account only | Allow when other checks pass; lookup by stored id |
+| E36 | Missing original ledger entry | Reject; no writes |
+| E37 | Incorrect original ledger amount / account / class | Reject |
+| E38 | Account ownership mismatch (or missing ownership) | Reject; never substitute account |
+| E39 | Concurrent requests with **different** idempotency keys | Exactly one successful reversal |
+| E40 | Unauthorized replay of a successful idempotency key | `permission-denied`; no data change |
+| E41 | Reversal after Asia/Kolkata midnight against prior business day | Reject |
+| E42 | Exactly one audit event after success and identical-key retry | One `finance.fund_transfer_reversed` only |
+| E43 | Main Hisab does not show reversal as ordinary new transfer | Distinct reverse classes/labels; links to original/reversal detail |
+| E44 | Destination cashbook shows reversal debit; source shows reversal credit | Both cashbooks |
 
 ### 12.3 UI (desktop + mobile ~390×844)
 
-| ID | Case |
-|----|------|
-| UI01 | Admin sees Reverse on eligible posted transfer |
-| UI02 | Staff does not see Reverse (D1) |
-| UI03 | Dual confirm + reason required before enable submit |
-| UI04 | Pending/disabled while in flight |
-| UI05 | Success shows reversed state + toast |
-| UI06 | Insufficient balance server error surfaced |
-| UI07 | Mobile layout usable (no clipped confirm) |
-| UI08 | Reversed transfer cannot reverse again |
-| UI09 | Cashbook labels for new entry classes |
+| ID | Case | Expect |
+|----|------|--------|
+| UI01 | Admin sees Reverse on eligible posted transfer | Visible |
+| UI02 | Staff never sees Reverse | Hidden / gated |
+| UI03 | Reason mandatory before submit enabled | Enforced |
+| UI04 | Explicit confirmation step required | Enforced |
+| UI05 | Typed phrase must be exactly `REVERSE` | Enforced |
+| UI06 | Pending/disabled while in flight | No double submit |
+| UI07 | Success shows reversed state | Badge + reversal id |
+| UI08 | Insufficient balance error surfaced | Toast/error |
+| UI09 | Historical / ineligible messaging | Clear reject copy (no HC workflow) |
+| UI10 | Mobile layout usable | No clipped confirm |
+| UI11 | Already reversed: Reverse disabled | |
+| UI12 | New entry-class labels in cashbook/Hisab | Distinct EN/HI |
+| UI13 | Original remains visible as reversed; reversal separate | Per §9.3 |
+| UI14 | Reversal entries link to original/reversal detail | Not ordinary-transfer-only link behavior |
 
-### 12.4 Environment rules for tests
+### 12.4 Environment rules
 
-- Emulator only; isolated fixtures; do not wipe published opening session `9b618b21-824a-4d16-934f-c93754447648` / gen `gen_mws7ampa_mnapjzo9`.
-- Do not delete immutable ledger history to “fix” balances.
-- Preserve 5F.2 evidence files untouched.
+- Emulator only; isolated fixtures.
+- Do not wipe published opening session `9b618b21-824a-4d16-934f-c93754447648` / gen `gen_mws7ampa_mnapjzo9`.
+- Do not delete immutable ledger history.
+- Preserve 5F.2 evidence files.
 
 ---
 
 ## 13. Files expected to change during implementation
 
-*(Planning list only — do not modify until approved.)*
+*(Do not modify until implementation is explicitly approved. Master file changes only when amendment is explicitly approved.)*
 
 ### Create
 
-- `docs/PHASE_5F_3_ARCHITECTURE.md` — **this document** (planning deliverable)
-- `functions/src/finance/reverse-fund-transfer.ts` — callable
+- `functions/src/finance/reverse-fund-transfer.ts`
 - `tests/unit/fund-transfer-reversal.test.ts`
 - `tests/integration/phase5f3-fund-transfer-reversal.emulator.test.ts`
-- Optional: `docs/PHASE_5F_3_*` verification report after implementation acceptance
+- Later: verification report under `docs/` after acceptance
 
-### Modify
+### Modify (when approved)
 
-- `docs/PHASE_5_MASTER_ARCHITECTURE.md` — **only after owner-approved amendment** (§46 extension + entry classes + tests T48b)
-- `shared/models/finance.ts` — entry classes + id helpers
-- `shared/schemas/finance-hisab.ts` — reverse schema; get response fields
-- `shared/rules/permissions.ts` — `canReverseFundTransfer` (Admin-only unless D1b)
+- `docs/PHASE_5_MASTER_ARCHITECTURE.md` — apply §14.3 amendment only when owner orders it
+- `shared/models/finance.ts` — classes + id helpers
+- `shared/schemas/finance-hisab.ts` — reverse schema; get fields
+- `shared/rules/permissions.ts` — `canReverseFundTransfer`
 - `functions/src/index.ts` — export
-- `functions/src/finance/create-fund-transfer.ts` — extend `getFundTransfer` response only
-- `src/services/api/finance-hisab.ts` — API client
-- `src/modules/finance/FundTransferDetailPage.tsx` — reverse UX
-- Possibly `MainHisabPage.tsx` / `HisabCashbookPage.tsx` — link/label handling for new classes
+- `functions/src/finance/create-fund-transfer.ts` — `getFundTransfer` response only
+- `src/services/api/finance-hisab.ts`
+- `src/modules/finance/FundTransferDetailPage.tsx`
+- Possibly `MainHisabPage.tsx` / `HisabCashbookPage.tsx`
 - `src/i18n/en.ts`, `src/i18n/hi.ts`
-- Optionally `docs/DATABASE_SCHEMA.md`, `docs/BUSINESS_RULES.md` — docs sync after approval
+- Optional docs sync: `DATABASE_SCHEMA.md`, `BUSINESS_RULES.md`
 
-### Explicitly not modified for 5F.3
+### Not modified for 5F.3 product scope
 
-- Opening publish (`post-opening.ts`) behavior
-- Owner/portal modules
-- Godown reverse rules
-- Production Firebase project config / Rules unless a new collection path needs deny-client-write (reuse existing `transactions` / `financialLedger` / `financialBalances` / `auditLogs` / `idempotencyRecords` — already Functions-privileged)
+- Opening publish behavior, owner/portal modules, godown reverse rules, Historical Correction, production deploy/data
 
 ---
 
-## 14. Risks and unresolved decisions
+## 14. Risks, conflicts, and prepared master amendment
 
-### 14.1 Owner decisions required before coding
+### 14.1 Decision status
 
-| ID | Decision | Proposed default | Risk if wrong |
-|----|----------|------------------|---------------|
-| **D1** | Who may reverse? | Admin only | Staff mistakes / over-privilege |
-| **D2** | Same-day only vs historical | Same-day only; else Phase 7 | Accidental past rewrite without Historical Correction controls |
-| **D3** | Insufficient B balance | Block (no negative) | Either trapped errors (if too strict) or silent overdraw (if too loose) |
-| **D4** | needsReconciliation | Block reverse | Operational lock vs unsafe posting |
-| **D5** | Inactive destinations | Allow reverse | Trapped funds vs policy purity |
-| **D6** | Reversal businessDate | Original’s date | Cashbook day pairing clarity |
-| **D7** | Entry class names | `fund_transfer_reversal_debit` / `_credit` | Reporting/UI link ambiguity if reused forward classes |
-| **D8** | Confirm phrase | `REVERSE` | UX consistency with godown `DELETE` |
+**D1–D8 and all mandatory clarifications in §0.1 are approved.** No alternate policies remain open for those items.
 
-### 14.2 Conflicts with master architecture
+### 14.2 Conflicts with current master (until amendment applied)
 
-| Topic | Master today | This plan | Resolution |
-|-------|--------------|-----------|------------|
-| Fund transfer reverse workflow | **Absent** (§46 / T48 forward only) | New §46.1 + T48b | **Requires explicit amendment** — do not code as if already approved |
-| Compensating entry classes | Allow “other explicitly documented” classes | Add two named classes | Document in master list before/with implementation |
-| Negative balances | Godown unwind only | Transfer reverse never negatives | **Consistent** — no amendment needed if D3 held |
-| Immutable ledger | Required | Preserved | Consistent |
-| Admin same-day reverse | Specified for **godown** §38; not for transfers | Propose parallel for transfers | Amendment + BUSINESS_RULES note |
+| Topic | Master today | Approved 5F.3 design | Resolution |
+|-------|--------------|----------------------|------------|
+| Transfer reverse workflow | Absent | Full Admin same-day reverse | Apply §46.1 when owner orders |
+| Entry classes | Forward only + “other documented” | Two new classes | Add to master list when owner orders |
+| Negatives | Godown unwind only | Transfer reverse never negative | Consistent with D3 |
+| Historical | Phase 7 concept elsewhere | Reject in 5F.3; do not implement HC | Consistent with scope |
 
-### 14.3 Proposed master architecture amendment (text for owner approval)
+### 14.3 Exact proposed master architecture amendment
 
-Add after §46:
+**Do not apply until the product owner explicitly requests the master file update.**
 
-> **46.1 Fund transfer reversal**  
-> Only Admin may reverse a posted ordinary fund transfer whose business date is today in `Asia/Kolkata`.  
-> Reversal creates compensating entries: debit the original destination and credit the original source for the original amount.  
-> It does not create revenue or expense.  
-> Original ledger entries remain immutable.  
-> Use entry classes `fund_transfer_reversal_debit` and `fund_transfer_reversal_credit`.  
-> Reject if the original destination balance is insufficient.  
-> Do not permit negative destination balance for transfer reversal.  
-> Require a reason and dual confirmation.  
-> Use deterministic reversal transaction and ledger IDs. Repeated requests must not double-post.  
-> Past-dated transfers use Historical Correction, not this path.
+#### Change A — Entry-class list (`PART` financial ledger / §29 list)
 
-Add test:
+**Where:** After the existing bullet `` `fund_transfer_in` `` in the “Use explicit entry classes. At minimum:” list.
 
-> **T48b — Fund transfer reversal**  
-> Compensating debit and credit occur once. Original lines unchanged. Profit unchanged. Destination total conserved. Duplicate reverse rejected.
+**Insert exactly:**
 
-### 14.4 Other risks
+```text
+- `fund_transfer_reversal_debit`
+- `fund_transfer_reversal_credit`
+```
 
-- Main Hisab deep-link currently treats only forward classes as transfers — reversal lines need explicit UX so users are not confused.
-- `commitBalanceDeltasInTx` negative→reconciliation path must not be triggered; D3 prevents it.
-- Stale `docs/DEVELOPMENT_PHASES.md` still claims Phase 5 not started — ignore for status; optional later docs fix.
+**Explanation:** Master forbids undocumented entry classes. These two compensating classes are the locked D7 identifiers for transfer reverse. They sit next to the forward transfer classes so the catalog remains readable. They do not replace `godown_sale_reversal` or the trailing “Other explicitly documented compensating entries” line.
+
+#### Change B — New section §46.1 after §46 (before §47)
+
+**Insert exactly:**
+
+```text
+## 46.1 Fund transfer reversal
+
+Only Admin may reverse a posted ordinary fund transfer.
+
+The original transfer business date must be today in `Asia/Kolkata`.
+
+In addition, the original transfer’s trusted server `createdAt` timestamp must fall within the current Asia/Kolkata business day. Eligibility uses server-derived current time and trusted stored timestamps. Client-supplied dates and timestamps must not be trusted.
+
+Past-dated transfers must be rejected by this workflow. Historical Correction is a separate workflow and is not part of this section’s implementation path.
+
+The server must load the original amount, source account, and destination account from the original posted transfer. Client-supplied financial values must not be trusted. Client-supplied financial values must not be trusted.
+The idempotency record must be scoped to the authenticated actor and agency. The request fingerprint must include the authenticated actor UID, original transaction ID, reason, and confirmation phrase. A different actor must not reuse another actor's idempotency result.
+
+Reversal creates compensating entries only:
+
+- Debit the original destination for the original amount.
+- Credit the original source for the original amount.
+
+Use entry classes:
+
+- `fund_transfer_reversal_debit`
+- `fund_transfer_reversal_credit`
+
+Both compensating entries, both balance updates, the reversal transaction document, the original transfer reversal metadata, the audit event, and the idempotency record must be written in one atomic Firestore transaction.
+
+Reversal does not create revenue, expense, customer dues, inventory movements, or Godown transactions.
+
+Original transfer financial ledger entries remain immutable. The original transfer document may receive reversal metadata only (status, reversal references, reason, actor, timestamps).
+
+Reject reversal when:
+
+- The actor is not Admin.
+- The transfer is not a posted ordinary fund transfer.
+- The transfer has already been reversed.
+- The business date is not today in `Asia/Kolkata`.
+- The trusted server `createdAt` is not within the current Asia/Kolkata business day.
+- Either destination balance document is missing or does not match the publication pointer.
+- Either destination requires reconciliation.
+- The original destination’s current balance is less than the original transfer amount.
+- An original ledger entry is missing or does not match the expected amount, account, class, or direction.
+- An original account cannot be resolved by its stored id, or ownership is invalid. Never substitute another account.
+
+Do not permit a negative destination balance for fund transfer reversal.
+
+Inactive destinations may still be reversed if all other eligibility checks pass. Account lookup must use the stored source and destination ids and must include inactive accounts. Do not use an active-only account query.
+
+Reversal requires a mandatory reason and explicit confirmation, including the confirmation phrase `REVERSE`.
+
+Admin authorization and request validation must succeed before any idempotent replay result is returned. Same idempotency key with an identical request returns the original successful result without additional writes. Same key with a different reason or different original transaction id must be rejected. Unauthorized callers must be rejected even when presenting a previously successful idempotency key.
+
+Use deterministic reversal transaction and ledger IDs. One original transfer may have at most one successful reversal, including under concurrent different idempotency keys. Repeated requests must return the original successful result or reject a conflicting retry, and must never double-post ledger entries or audit events.
+
+The reversal transaction and compensating ledger entries use the original transfer’s business date.
+```
+
+**Explanation of every rule in §46.1:**
+
+| Clause | Why |
+|--------|-----|
+| Admin only | Locked D1 / AGENTS.md privileged reverse pattern |
+| Same-day Asia/Kolkata businessDate | Locked D2 |
+| Trusted `createdAt` within current Asia/Kolkata day | Final review hardening of D2; does not change D2 policy |
+| Reject past; HC separate | Mandatory: no HC implementation in 5F.3 |
+| Server loads A/B/X | Mandatory: never trust client money fields |
+| Debit B / credit A | Compensating unwind of forward A→B |
+| Named entry classes | Locked D7; master catalog compliance |
+| Single atomic transaction; reads before writes | Mandatory integrity |
+| No revenue/expense/dues/inventory/Godown | Mandatory non-effects |
+| Immutable original ledger; metadata-only on tx | AGENTS.md / §11.12 |
+| Reject already reversed / concurrent one-success | At most one success |
+| Reject publication / missing balance / bad ledger / ownership | Integrity |
+| Reject needsReconciliation | Locked D4 |
+| Reject insufficient B | Locked D3; no negatives |
+| Allow inactive; lookup by stored ids including inactive | Locked D5 + final review |
+| Auth before idempotent replay; key conflicts | Final review |
+| Reason + `REVERSE` | Mandatory + D8 |
+| Deterministic ids / no duplicate audit | Mandatory duplicate protection |
+| Business date = original | Locked D6 |
+
+§46 itself (forward transfer) is **unchanged**.
+
+#### Change C — New test T48b after T48 (before T49)
+
+**Insert exactly:**
+
+```text
+**T48b — Fund transfer reversal**
+
+Admin reverses a same-day posted fund transfer once. Same-day eligibility requires both today’s business date and a trusted `createdAt` within the current Asia/Kolkata business day. Compensating debit and credit occur once. Original ledger entries remain unchanged. Profit is unchanged. Configured destination total is conserved. Insufficient destination balance is rejected. Duplicate reversal is rejected, including concurrent different idempotency keys. Non-Admin reversal is rejected. Past-dated reversal is rejected. Idempotent retry does not duplicate ledger lines or audit events.
+```
+
+**Explanation:** Extends the transfer test catalog without altering T48 forward-transfer expectations. Covers accounting conservation, immutability, D3, duplicate protection, D1, D2 (including `createdAt`), and audit/idempotency non-duplication.
+
+### 14.4 Remaining product risks / technical notes (not open policy decisions)
+
+- Precise helper for “`createdAt` within current Asia/Kolkata business day” should reuse existing agency timezone utilities at implementation time (no client clock).
+- Receiving accounts live on `settings/agency.receivingAccounts` (not separate active-only collection queries in 5F.2); implementation must resolve by stored id **including inactive** rows in that array — never filter `active === true` before lookup.
+- Main Hisab deep-link UX for reverse classes must follow §9.3.
+- D3 can leave a same-day mistaken transfer temporarily un-reversible until B is refilled — accepted by owner.
+- Stale `docs/DEVELOPMENT_PHASES.md` Phase 5 status remains out of date (docs hygiene, separate task).
+Inside the Firestore transaction, read and validate the current financial opening gate and publication pointer. Verify that the publication pointer remains valid and matches both balance documents.
+
+Read settings/agency within the same transaction. Resolve the original source and destination account records from receivingAccounts by their stored IDs, including inactive records. Validate ownership and portal restrictions. Never use an active-only filter or substitute another account.
+
+
+Before the first write in the Firestore transaction, complete every read required by the reversal operation and all called helpers, including existing ledger and balance helpers. No helper may perform a Firestore read after the first write has started.
+
+Use a deterministic audit event ID derived from the original transfer ID and reversal operation. The audit event must be created only as part of the successful atomic reversal transaction. Identical idempotent retries must not create another event.
 
 ---
 
@@ -662,6 +820,7 @@ This architecture **does not** include:
 - Customer payments, dues, expenses, salary, accessories, New Connection  
 - Transfer fees  
 - Phase 5A–5G / 5F.4+ implementation  
+- Historical Correction implementation  
 - Any change to Phase 5.0 publication semantics or 5F.2 create-transfer validation beyond additive get-response fields  
 - Production deployment or production data access  
 
@@ -669,15 +828,13 @@ This architecture **does not** include:
 
 ## 16. Implementation readiness gate
 
-Implementation of Stage 5F.3 may start **only when** the product owner confirms:
+Stage 5F.3 coding may start **only when** the product owner explicitly:
 
-1. Acceptance of this document (or a revised version).  
-2. Decisions **D1–D8** (or explicit overrides).  
-3. Approval to amend `docs/PHASE_5_MASTER_ARCHITECTURE.md` with §46.1 / T48b / entry classes.  
-4. Explicit instruction to begin coding (separate from planning).
+1. Approves applying the master amendment text in §14.3 to `docs/PHASE_5_MASTER_ARCHITECTURE.md`, **and**
+2. Approves beginning implementation.
 
-Until then: **architecture and planning only.**
+Until both are ordered: **architecture and planning only.**
 
 ---
 
-*End of Stage 5F.3 architecture plan.*
+*End of Stage 5F.3 architecture plan (decisions locked).*

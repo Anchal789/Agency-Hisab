@@ -255,6 +255,11 @@ export function canCreateFundTransfer(role: AppRole, permissions: PermissionMap)
   return hasStaffPermission(permissions, 'finance.transfer')
 }
 
+/** Fund transfer reversal — Admin only (Stage 5F.3). Staff with finance.transfer cannot reverse. */
+export function canReverseFundTransfer(role: AppRole | null | undefined): boolean {
+  return role === 'admin'
+}
+
 /** Visible nav keys in sidebar order for the given actor. */
 export function visibleNavModules(role: AppRole, permissions: PermissionMap): NavModuleKey[] {
   return NAV_MODULE_KEYS.filter((key) => canViewNavModule(role, permissions, key))

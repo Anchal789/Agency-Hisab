@@ -46,3 +46,26 @@ export function resolveHisabBusinessDate(input: {
   if (today < opening) return opening
   return today
 }
+
+/**
+ * Stage 5F.3 same-day eligibility: businessDate and trusted createdAt must both
+ * fall on the current Asia/Kolkata business day (server-derived `now`).
+ */
+export function isSameDayFundTransferReversalEligible(input: {
+  businessDate: string
+  createdAt: Date | null | undefined
+  now?: Date
+}): { ok: true } | { ok: false; code: 'business_date' | 'created_at_missing' | 'created_at_day' } {
+  const today = todayHisabBusinessDate(input.now ?? new Date())
+  if (!isIsoBusinessDate(input.businessDate) || input.businessDate !== today) {
+    return { ok: false, code: 'business_date' }
+  }
+  if (!input.createdAt || Number.isNaN(input.createdAt.getTime())) {
+    return { ok: false, code: 'created_at_missing' }
+  }
+  const createdBusinessDate = businessDateInTimeZone(input.createdAt, AGENCY_TIME_ZONE)
+  if (createdBusinessDate !== today) {
+    return { ok: false, code: 'created_at_day' }
+  }
+  return { ok: true }
+}

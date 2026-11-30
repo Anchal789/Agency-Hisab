@@ -278,5 +278,11 @@ export const getFundTransfer = functions.region('asia-south1').https.onCall(asyn
     inEntryId: row.financePayload?.inEntryId ?? null,
     createdBy: row.createdBy ?? null,
     createdAt: row.createdAt ?? null,
+    reversedByTransactionId:
+      typeof row.reversedByTransactionId === 'string' ? row.reversedByTransactionId : null,
+    reverseReason: typeof row.reverseReason === 'string' ? row.reverseReason : null,
+    reversedBy: typeof row.reversedBy === 'string' ? row.reversedBy : null,
+    reversedAt: row.reversedAt ?? null,
+    reversalOf: typeof row.reversalOf === 'string' ? row.reversalOf : null,
   }
 })

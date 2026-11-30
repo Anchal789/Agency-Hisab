@@ -172,8 +172,17 @@ export function MainHisabPage() {
             {data?.dayActivity.map((entry) => {
               const signed =
                 entry.direction === 'debit' ? -entry.amountPaise : entry.amountPaise
-              const isTransfer =
+              const isForwardTransfer =
                 entry.entryClass === 'fund_transfer_out' || entry.entryClass === 'fund_transfer_in'
+              const isReversalTransfer =
+                entry.entryClass === 'fund_transfer_reversal_debit' ||
+                entry.entryClass === 'fund_transfer_reversal_credit'
+              const transferDetailId =
+                isForwardTransfer || isReversalTransfer
+                  ? isReversalTransfer && entry.transactionId?.endsWith('_reversal')
+                    ? entry.transactionId.slice(0, -'_reversal'.length)
+                    : entry.transactionId
+                  : null
               const body = (
                 <>
                   <div className="min-w-0">
@@ -195,9 +204,9 @@ export function MainHisabPage() {
               )
               return (
                 <li key={entry.id} className="text-sm">
-                  {isTransfer && entry.transactionId ? (
+                  {transferDetailId ? (
                     <Link
-                      to={`/hisab/transfers/${entry.transactionId}`}
+                      to={`/hisab/transfers/${transferDetailId}`}
                       className="flex items-start justify-between gap-3 px-4 py-3 hover:bg-muted/40"
                     >
                       {body}
