@@ -10,6 +10,7 @@ export function ConfirmationDialog({
   confirmLabel,
   destructive = false,
   pending = false,
+  confirmDisabled = false,
   children,
   onConfirm,
   onOpenChange,
@@ -20,6 +21,7 @@ export function ConfirmationDialog({
   confirmLabel?: string
   destructive?: boolean
   pending?: boolean
+  confirmDisabled?: boolean
   children?: ReactNode
   onConfirm: () => void
   onOpenChange: (open: boolean) => void
@@ -43,7 +45,11 @@ export function ConfirmationDialog({
           <Button variant="outline" onClick={() => onOpenChange(false)} disabled={pending}>
             {t('common.cancel')}
           </Button>
-          <Button variant={destructive ? 'destructive' : 'primary'} onClick={onConfirm} disabled={pending}>
+          <Button
+            variant={destructive ? 'destructive' : 'primary'}
+            onClick={onConfirm}
+            disabled={pending || confirmDisabled}
+          >
             {confirmLabel ?? t('common.confirm')}
           </Button>
         </div>

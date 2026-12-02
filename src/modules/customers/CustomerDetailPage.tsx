@@ -3,7 +3,7 @@ import type { ReactNode } from 'react'
 import { Link, useParams } from 'react-router'
 import { useTranslation } from 'react-i18next'
 import { formatBusinessDate } from '@shared/calculations/business-date'
-import { canEditCustomers } from '@shared/rules/permissions'
+import { canEditCustomers, canViewCustomerDues } from '@shared/rules/permissions'
 import { useAuth } from '@/app/providers/AuthProvider'
 import { ErrorState } from '@/components/common/ErrorState'
 import { LoadingState } from '@/components/common/LoadingState'
@@ -18,6 +18,7 @@ export function CustomerDetailPage() {
   const { customerId = '' } = useParams()
   const { role, profile } = useAuth()
   const canEdit = Boolean(role && profile && canEditCustomers(role, profile.permissions))
+  const canDues = Boolean(role && profile && canViewCustomerDues(role, profile.permissions))
 
   const customerQuery = useQuery({
     queryKey: ['customer', customerId],
@@ -61,6 +62,11 @@ export function CustomerDetailPage() {
             <Button asChild variant="outline">
               <Link to="/customers">{t('customers.backToList')}</Link>
             </Button>
+            {canDues ? (
+              <Button asChild variant="outline">
+                <Link to={`/dues/${customer.id}`}>{t('nav.dues')}</Link>
+              </Button>
+            ) : null}
             {canEdit ? (
               <Button asChild>
                 <Link to={`/customers/${customer.id}/edit`}>{t('common.edit')}</Link>

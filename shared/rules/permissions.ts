@@ -193,6 +193,8 @@ export const IMPLEMENTED_NAV_MODULES: ReadonlySet<NavModuleKey> = new Set([
   'users',
   'settings',
   'hisab',
+  'dues',
+  'approvals',
 ])
 
 /** Map staff permissions to nav module keys for visibility. */
@@ -230,12 +232,31 @@ export function canViewNavModule(role: AppRole, permissions: PermissionMap, navK
   if (navKey === 'approvals') return role === 'admin'
   // Phase 5F: Main Hisab for Admin or staff with finance.viewBalances. Opening remains Admin-only by route.
   if (navKey === 'hisab') return canViewHisabBalances(role, permissions)
+  // Stage 5A: dues require payments.create and customers.view for staff (D7).
+  if (navKey === 'dues') return canViewCustomerDues(role, permissions)
 
   if (role === 'admin') return true
 
   const permission = staffPermissionForNavKey(navKey)
   if (!permission) return false
   return hasStaffPermission(permissions, permission)
+}
+
+/** Registered-customer dues / history / credit reads — Admin or payments.create + customers.view. */
+export function canViewCustomerDues(role: AppRole, permissions: PermissionMap): boolean {
+  if (role === 'admin') return true
+  return hasStaffPermission(permissions, 'payments.create') && hasStaffPermission(permissions, 'customers.view')
+}
+
+/** Walk-in payment detail/receipt — Admin or payments.create (no customer document). */
+export function canViewWalkInPayment(role: AppRole, permissions: PermissionMap): boolean {
+  if (role === 'admin') return true
+  return hasStaffPermission(permissions, 'payments.create')
+}
+
+/** Financial Approvals queue — Admin only (Stage 5A). */
+export function canAccessFinancialApprovals(role: AppRole | null | undefined): boolean {
+  return role === 'admin'
 }
 
 /** Destination balances / Main Hisab reads — Admin or finance.viewBalances. */

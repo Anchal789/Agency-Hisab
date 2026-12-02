@@ -3,6 +3,7 @@ import { Link, useParams, useSearchParams } from 'react-router'
 import { useTranslation } from 'react-i18next'
 import { formatBusinessDate } from '@shared/calculations/business-date'
 import { formatPaise } from '@shared/models/money'
+import { hisabLedgerDetailPath } from '@shared/rules/hisab-customer-entry'
 import { EmptyState } from '@/components/common/EmptyState'
 import { ErrorState } from '@/components/common/ErrorState'
 import { LoadingState } from '@/components/common/LoadingState'
@@ -145,18 +146,7 @@ export function HisabCashbookPage() {
 }
 
 function transferDetailPath(entry: HisabLedgerEntry): string | null {
-  if (!entry.transactionId) return null
-  const isForward =
-    entry.entryClass === 'fund_transfer_out' || entry.entryClass === 'fund_transfer_in'
-  const isReversal =
-    entry.entryClass === 'fund_transfer_reversal_debit' ||
-    entry.entryClass === 'fund_transfer_reversal_credit'
-  if (!isForward && !isReversal) return null
-  const originalId =
-    isReversal && entry.transactionId.endsWith('_reversal')
-      ? entry.transactionId.slice(0, -'_reversal'.length)
-      : entry.transactionId
-  return `/hisab/transfers/${originalId}`
+  return hisabLedgerDetailPath(entry)
 }
 
 function LedgerRow({

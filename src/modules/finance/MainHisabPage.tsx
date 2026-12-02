@@ -4,7 +4,13 @@ import { Link, Navigate } from 'react-router'
 import { useTranslation } from 'react-i18next'
 import { formatBusinessDate } from '@shared/calculations/business-date'
 import { formatPaise } from '@shared/models/money'
-import { canCreateFundTransfer, canManageFinancialOpening } from '@shared/rules/permissions'
+import { hisabLedgerDetailPath } from '@shared/rules/hisab-customer-entry'
+import {
+  canCreateFundTransfer,
+  canManageFinancialOpening,
+  canViewCustomerDues,
+  canViewWalkInPayment,
+} from '@shared/rules/permissions'
 import { useAuth } from '@/app/providers/AuthProvider'
 import { EmptyState } from '@/components/common/EmptyState'
 import { ErrorState } from '@/components/common/ErrorState'
@@ -30,6 +36,8 @@ export function MainHisabPage() {
   const { role, profile } = useAuth()
   const canOpen = Boolean(role && canManageFinancialOpening(role))
   const canTransfer = Boolean(role && profile && canCreateFundTransfer(role, profile.permissions))
+  const canReceive = Boolean(role && profile && canViewWalkInPayment(role, profile.permissions))
+  const canApplyCredit = Boolean(role && profile && canViewCustomerDues(role, profile.permissions))
   const [selectedDate, setSelectedDate] = useState<string | null>(null)
 
   const dashboardQuery = useQuery({
@@ -84,6 +92,20 @@ export function MainHisabPage() {
         description={t('mainHisab.description')}
         actions={
           <div className="flex flex-wrap gap-2">
+            {canReceive ? (
+              <Button asChild size="sm">
+                <Link to={`/hisab/payments/new?date=${encodeURIComponent(businessDate || '')}`}>
+                  {t('mainHisab.receivePayment')}
+                </Link>
+              </Button>
+            ) : null}
+            {canApplyCredit ? (
+              <Button asChild variant="outline" size="sm">
+                <Link to={`/hisab/credit/apply?date=${encodeURIComponent(businessDate || '')}`}>
+                  {t('mainHisab.applyCredit')}
+                </Link>
+              </Button>
+            ) : null}
             {canTransfer ? (
               <Button asChild size="sm">
                 <Link to={`/hisab/transfer?date=${encodeURIComponent(businessDate || '')}`}>
@@ -172,17 +194,7 @@ export function MainHisabPage() {
             {data?.dayActivity.map((entry) => {
               const signed =
                 entry.direction === 'debit' ? -entry.amountPaise : entry.amountPaise
-              const isForwardTransfer =
-                entry.entryClass === 'fund_transfer_out' || entry.entryClass === 'fund_transfer_in'
-              const isReversalTransfer =
-                entry.entryClass === 'fund_transfer_reversal_debit' ||
-                entry.entryClass === 'fund_transfer_reversal_credit'
-              const transferDetailId =
-                isForwardTransfer || isReversalTransfer
-                  ? isReversalTransfer && entry.transactionId?.endsWith('_reversal')
-                    ? entry.transactionId.slice(0, -'_reversal'.length)
-                    : entry.transactionId
-                  : null
+              const detailPath = hisabLedgerDetailPath(entry)
               const body = (
                 <>
                   <div className="min-w-0">
@@ -204,9 +216,9 @@ export function MainHisabPage() {
               )
               return (
                 <li key={entry.id} className="text-sm">
-                  {transferDetailId ? (
+                  {detailPath ? (
                     <Link
-                      to={`/hisab/transfers/${transferDetailId}`}
+                      to={detailPath}
                       className="flex items-start justify-between gap-3 px-4 py-3 hover:bg-muted/40"
                     >
                       {body}

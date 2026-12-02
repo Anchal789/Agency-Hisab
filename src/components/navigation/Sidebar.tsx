@@ -56,8 +56,8 @@ export function Sidebar({
       items: [
         { key: 'customers', to: '/customers', label: t('nav.customers'), icon: Users },
         { key: 'inventory', to: '/inventory', label: t('nav.inventory'), icon: Boxes },
-        { key: 'dues', label: t('nav.dues'), icon: Receipt },
-        { key: 'approvals', label: t('nav.approvals'), icon: ClipboardCheck },
+        { key: 'dues', to: '/dues', label: t('nav.dues'), icon: Receipt },
+        { key: 'approvals', to: '/approvals', label: t('nav.approvals'), icon: ClipboardCheck },
         { key: 'reports', label: t('nav.reports'), icon: ClipboardCheck },
       ],
     },

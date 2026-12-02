@@ -47,7 +47,22 @@ import {
   listHisabCashbook,
   listHisabDayLedger,
 } from './finance/main-hisab-reads'
+import { applyCustomerCredit } from './finance/apply-customer-credit'
+import { approveFinancialTransaction } from './finance/approve-financial-transaction'
+import {
+  getCustomerDueDetail,
+  getCustomerPayment,
+  listCustomerDues,
+  listCustomerPaymentHistory,
+} from './finance/customer-dues-reads'
+import {
+  getPendingFinancialApproval,
+  listPendingFinancialApprovals,
+} from './finance/list-pending-financial-approvals'
 import { createFundTransfer, getFundTransfer } from './finance/create-fund-transfer'
+import { receiveCustomerPayment } from './finance/receive-customer-payment'
+import { refundCustomerCredit } from './finance/refund-customer-credit'
+import { rejectFinancialTransaction } from './finance/reject-financial-transaction'
 import { reverseFundTransfer } from './finance/reverse-fund-transfer'
 
 initializeApp()
@@ -95,5 +110,16 @@ export {
   listHisabCashbook,
   createFundTransfer,
   getFundTransfer,
+  receiveCustomerPayment,
+  applyCustomerCredit,
+  refundCustomerCredit,
+  approveFinancialTransaction,
+  rejectFinancialTransaction,
+  listCustomerDues,
+  getCustomerDueDetail,
+  listCustomerPaymentHistory,
+  getCustomerPayment,
+  listPendingFinancialApprovals,
+  getPendingFinancialApproval,
   reverseFundTransfer,
 }

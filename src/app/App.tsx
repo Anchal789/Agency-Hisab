@@ -1,6 +1,7 @@
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router'
 import {
   canAccessDashboard,
+  canAccessFinancialApprovals,
   canAccessSettings,
   canCreateCustomers,
   canCreateGodown,
@@ -9,7 +10,9 @@ import {
   canViewCustomers,
   canViewGodown,
   canCreateFundTransfer,
+  canViewCustomerDues,
   canViewHisabBalances,
+  canViewWalkInPayment,
   canViewInventory,
   defaultAuthenticatedPath,
 } from '@shared/rules/permissions'
@@ -49,9 +52,17 @@ import { InventoryReconcilePage } from '@/modules/inventory/InventoryReconcilePa
 import { InventoryReportsPage } from '@/modules/inventory/InventoryReportsPage'
 import { InventoryTransferPage } from '@/modules/inventory/InventoryTransferPage'
 import { SettingsPage } from '@/modules/settings/SettingsPage'
+import { ApprovalsPage } from '@/modules/approvals/ApprovalsPage'
+import { ApprovalDetailPage } from '@/modules/approvals/ApprovalDetailPage'
 import { FinancialOpeningPage } from '@/modules/finance/FinancialOpeningPage'
 import { FundTransferDetailPage } from '@/modules/finance/FundTransferDetailPage'
 import { FundTransferPage } from '@/modules/finance/FundTransferPage'
+import { CustomerDueDetailPage } from '@/modules/finance/CustomerDueDetailPage'
+import { CustomerDuesPage } from '@/modules/finance/CustomerDuesPage'
+import { ApplyCustomerCreditPage } from '@/modules/finance/ApplyCustomerCreditPage'
+import { CustomerPaymentDetailPage } from '@/modules/finance/CustomerPaymentDetailPage'
+import { ReceiveCustomerPaymentPage } from '@/modules/finance/ReceiveCustomerPaymentPage'
+import { CustomerPaymentReceiptPage } from '@/modules/finance/CustomerPaymentReceiptPage'
 import { HisabCashbookPage } from '@/modules/finance/HisabCashbookPage'
 import { MainHisabPage } from '@/modules/finance/MainHisabPage'
 import { UsersPage } from '@/modules/users/UsersPage'
@@ -129,6 +140,27 @@ function FundTransferGate() {
   return <PermissionRoute allow={allow} />
 }
 
+function DuesGate() {
+  const { role, profile } = useAuth()
+  const allow = Boolean(role && profile && canViewCustomerDues(role, profile.permissions))
+  return <PermissionRoute allow={allow} />
+}
+
+function CustomerPaymentGate() {
+  const { role, profile } = useAuth()
+  const allow = Boolean(
+    role &&
+      profile &&
+      (canViewCustomerDues(role, profile.permissions) || canViewWalkInPayment(role, profile.permissions)),
+  )
+  return <PermissionRoute allow={allow} />
+}
+
+function ApprovalsGate() {
+  const { role } = useAuth()
+  return <PermissionRoute allow={canAccessFinancialApprovals(role)} />
+}
+
 export function App() {
   if (missingFirebaseEnv().length > 0) {
     return (
@@ -200,6 +232,20 @@ export function App() {
                 </Route>
                 <Route element={<FundTransferGate />}>
                   <Route path="hisab/transfer" element={<FundTransferPage />} />
+                </Route>
+                <Route element={<DuesGate />}>
+                  <Route path="dues" element={<CustomerDuesPage />} />
+                  <Route path="dues/:customerId" element={<CustomerDueDetailPage />} />
+                  <Route path="hisab/credit/apply" element={<ApplyCustomerCreditPage />} />
+                </Route>
+                <Route element={<CustomerPaymentGate />}>
+                  <Route path="hisab/payments/new" element={<ReceiveCustomerPaymentPage />} />
+                  <Route path="hisab/payments/:transactionId" element={<CustomerPaymentDetailPage />} />
+                  <Route path="hisab/payments/:transactionId/receipt" element={<CustomerPaymentReceiptPage />} />
+                </Route>
+                <Route element={<ApprovalsGate />}>
+                  <Route path="approvals" element={<ApprovalsPage />} />
+                  <Route path="approvals/:transactionId" element={<ApprovalDetailPage />} />
                 </Route>
                 <Route element={<AdminRoute />}>
                   <Route path="users" element={<UsersPage />} />
