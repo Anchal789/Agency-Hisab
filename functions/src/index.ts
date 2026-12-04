@@ -60,6 +60,8 @@ import {
   listPendingFinancialApprovals,
 } from './finance/list-pending-financial-approvals'
 import { createFundTransfer, getFundTransfer } from './finance/create-fund-transfer'
+import { createExpense } from './finance/create-expense'
+import { getExpense, getExpenseReceiptUrl, listExpenses } from './finance/expense-reads'
 import { receiveCustomerPayment } from './finance/receive-customer-payment'
 import { refundCustomerCredit } from './finance/refund-customer-credit'
 import { rejectFinancialTransaction } from './finance/reject-financial-transaction'
@@ -110,6 +112,10 @@ export {
   listHisabCashbook,
   createFundTransfer,
   getFundTransfer,
+  createExpense,
+  listExpenses,
+  getExpense,
+  getExpenseReceiptUrl,
   receiveCustomerPayment,
   applyCustomerCredit,
   refundCustomerCredit,

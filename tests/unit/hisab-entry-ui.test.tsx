@@ -9,7 +9,10 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { emptyPermissions } from '@shared/rules/permissions'
 import { en } from '@/i18n/en'
 import { HisabCashbookPage } from '@/modules/finance/HisabCashbookPage'
+import { MainHisabPage } from '@/modules/finance/MainHisabPage'
 import { ReceiveCustomerPaymentPage } from '@/modules/finance/ReceiveCustomerPaymentPage'
+import { formatPaise } from '@shared/models/money'
+import { hi } from '@/i18n/hi'
 
 const receiveCustomerPayment = vi.fn()
 const getCustomerDueDetail = vi.fn()
@@ -77,6 +80,8 @@ async function setupI18n() {
       interpolation: { escapeValue: false },
     })
   }
+  i18n.addResourceBundle('en', 'translation', en, true, true)
+  await i18n.changeLanguage('en')
 }
 
 function renderAt(path: string, element: ReactElement) {
@@ -86,6 +91,7 @@ function renderAt(path: string, element: ReactElement) {
       <QueryClientProvider client={client}>
         <MemoryRouter initialEntries={[path]}>
           <Routes>
+            <Route path="/hisab" element={<MainHisabPage />} />
             <Route path="/hisab/payments/new" element={element} />
             <Route path="/hisab/cashbook/:accountId" element={element} />
             <Route path="/hisab/payments/:transactionId" element={<p>payment detail</p>} />
@@ -293,5 +299,119 @@ describe('Main Hisab payment and cashbook UI', () => {
     )
     expect(screen.getByRole('link', { name: /Transfer out/i })).toHaveAttribute('href', '/hisab/transfers/xfer_1')
     expect(screen.queryByText(/credit application/i)).toBeNull()
+  })
+
+  it('shows one posted expense debit on the Main Hisab business date', async () => {
+    getMainHisabDashboard.mockResolvedValue({
+      published: true,
+      needsOpening: false,
+      today: '2026-12-02',
+      financialOpeningDate: '2026-01-01',
+      businessDate: '2026-12-02',
+      destinations: [
+        {
+          accountId: 'dest_cash',
+          name: 'Counter cash',
+          kind: 'cash',
+          ownership: 'agency',
+          active: true,
+          balancePaise: 400000,
+          needsReconciliation: false,
+          reconciliationReason: null,
+        },
+      ],
+      dayActivity: [
+        {
+          id: 'led_exp',
+          accountId: 'dest_cash',
+          amountPaise: 20000,
+          direction: 'debit',
+          entryClass: 'expense',
+          businessDate: '2026-12-02',
+          recordScope: 'operational',
+          transactionId: 'exp_posted',
+        },
+        {
+          id: 'led_pay',
+          accountId: 'dest_cash',
+          amountPaise: 150000,
+          direction: 'credit',
+          entryClass: 'customer_payment',
+          businessDate: '2026-12-02',
+          recordScope: 'operational',
+          transactionId: 'pay_posted',
+        },
+        {
+          id: 'led_xfer',
+          accountId: 'dest_cash',
+          amountPaise: 10000,
+          direction: 'debit',
+          entryClass: 'fund_transfer_out',
+          businessDate: '2026-12-02',
+          recordScope: 'operational',
+          transactionId: 'xfer_1',
+        },
+      ],
+    })
+    renderAt('/hisab', <MainHisabPage />)
+    const expense = await screen.findByRole('link', { name: /Expense/i })
+    expect(expense).toHaveAttribute('href', '/expenses/exp_posted')
+    expect(expense).toHaveTextContent(en.mainHisab.outgoing)
+    expect(expense).toHaveTextContent(formatPaise(-20000, 'en'))
+    expect(screen.getAllByRole('link', { name: /Expense/i })).toHaveLength(1)
+    expect(screen.getByRole('link', { name: /Customer payment/i })).toHaveAttribute('href', '/hisab/payments/pay_posted')
+    expect(screen.getByRole('link', { name: /Transfer out/i })).toHaveAttribute('href', '/hisab/transfers/xfer_1')
+    expect(screen.queryByText('exp_pending')).toBeNull()
+    expect(screen.queryByText('exp_rejected')).toBeNull()
+    expect(expense.textContent).not.toContain('expense-receipts')
+    expect(expense.textContent).not.toContain('idempotency')
+    expect(screen.getByText(formatPaise(400000, 'en'))).toBeInTheDocument()
+    expect(screen.getByText(/Asia\/Kolkata/)).toBeInTheDocument()
+  })
+
+  it('shows the expense debit once in the destination cashbook', async () => {
+    listHisabCashbook.mockResolvedValue({
+      accountId: 'dest_cash',
+      name: 'Counter cash',
+      balancePaise: 400000,
+      needsReconciliation: false,
+      reconciliationReason: null,
+      openingEntries: [],
+      operationalEntries: [
+        {
+          id: 'led_exp',
+          accountId: 'dest_cash',
+          amountPaise: 20000,
+          direction: 'debit',
+          entryClass: 'expense',
+          businessDate: '2026-12-02',
+          recordScope: 'operational',
+          transactionId: 'exp_posted',
+        },
+        {
+          id: 'led_refund',
+          accountId: 'dest_cash',
+          amountPaise: 20000,
+          direction: 'debit',
+          entryClass: 'customer_credit_refund',
+          businessDate: '2026-12-02',
+          recordScope: 'operational',
+          transactionId: 'refund_posted',
+        },
+      ],
+    })
+    renderAt('/hisab/cashbook/dest_cash?date=2026-12-02', <HisabCashbookPage />)
+    const cashbookExpense = await screen.findByRole('link', { name: /Outgoing/i })
+    expect(cashbookExpense).toHaveAttribute('href', '/expenses/exp_posted')
+    expect(screen.getByRole('link', { name: /Customer credit refund/i })).toHaveAttribute(
+      'href',
+      '/hisab/payments/refund_posted',
+    )
+    expect(screen.getAllByText(formatPaise(400000, 'en')).length).toBeGreaterThan(0)
+
+    i18n.addResourceBundle('hi', 'translation', hi, true, true)
+    await i18n.changeLanguage('hi')
+    expect((await screen.findAllByText(hi.mainHisab.entryClass.expense)).length).toBeGreaterThan(0)
+    expect(screen.getAllByText(hi.mainHisab.outgoing).length).toBeGreaterThan(0)
   })
 })

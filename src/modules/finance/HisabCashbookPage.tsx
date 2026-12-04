@@ -166,6 +166,9 @@ function LedgerRow({
     <>
       <div className="min-w-0">
         <p className="font-medium">{entryLabel(entry, t)}</p>
+        {entry.entryClass === 'expense' ? (
+          <p className="text-xs text-muted-foreground">{t('mainHisab.outgoing')}</p>
+        ) : null}
         <p className="text-xs text-muted-foreground">
           {entry.businessDate ? formatBusinessDate(entry.businessDate, i18nLanguage) : '—'}
           {entry.recordScope === 'opening' ? ` · ${t('mainHisab.scopeOpening')}` : ''}

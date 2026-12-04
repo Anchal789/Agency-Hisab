@@ -1,10 +1,11 @@
 /**
  * Stage 5A Admin-only pending financial approvals list and detail.
  * Supports customer_payment and customer_credit_application only.
+ * Uses the read allow-list. Expense decisions stay on approve and reject.
  */
-import { getFirestore, type DocumentData, type Query } from 'firebase-admin/firestore'
+import { getFirestore, type DocumentData, type Firestore, type Query } from 'firebase-admin/firestore'
 import * as functions from 'firebase-functions/v1'
-import { isFinancialApprovalType } from '../../../shared/rules/financial-approvals'
+import { FINANCIAL_APPROVAL_READ_TYPES, isFinancialApprovalType } from '../../../shared/rules/financial-approvals'
 import {
   getPendingFinancialApprovalSchema,
   listPendingFinancialApprovalsSchema,
@@ -45,37 +46,29 @@ function serializeApproval(id: string, data: DocumentData) {
   }
 }
 
-export const listPendingFinancialApprovals = functions.region('asia-south1').https.onCall(async (data, context) => {
-  requireAdmin(context)
-  const parsed = listPendingFinancialApprovalsSchema.safeParse(data ?? {})
-  if (!parsed.success) {
-    throw new functions.https.HttpsError('invalid-argument', firstZodMessage(parsed.error))
-  }
-  const input = parsed.data
-  const db = getFirestore()
-
+export async function runListPendingFinancialApprovals(input: {
+  limit: number
+  cursor: string | null
+  db?: Firestore
+}) {
+  const db = input.db ?? getFirestore()
+  // Type is part of the query so pending expenses cannot fill the page.
+  // One extra row sets hasMore. The old limit+20 buffer existed only for in-memory filtering.
   let query: Query = db
     .collection('approvalRequests')
     .where('status', '==', 'pending')
+    .where('type', 'in', [...FINANCIAL_APPROVAL_READ_TYPES])
     .orderBy('submittedAt', 'desc')
-    .limit(input.limit + 20)
 
   if (input.cursor) {
     const cursorSnap = await db.collection('approvalRequests').doc(input.cursor).get()
-    if (cursorSnap.exists) {
-      query = db
-        .collection('approvalRequests')
-        .where('status', '==', 'pending')
-        .orderBy('submittedAt', 'desc')
-        .startAfter(cursorSnap)
-        .limit(input.limit + 20)
-    }
+    if (cursorSnap.exists) query = query.startAfter(cursorSnap)
   }
 
-  const snap = await query.get()
+  const snap = await query.limit(input.limit + 1).get()
   const filtered = snap.docs.filter((doc) => isFinancialApprovalType(String(doc.data()?.type ?? '')))
   const page = filtered.slice(0, input.limit)
-  const hasMore = filtered.length > input.limit || snap.size >= input.limit + 20
+  const hasMore = filtered.length > input.limit
 
   // Enrich with consumer numbers from transaction snapshots only (no other customer PII).
   const txSnaps = await Promise.all(page.map((doc) => db.collection('transactions').doc(doc.id).get()))
@@ -102,16 +95,20 @@ export const listPendingFinancialApprovals = functions.region('asia-south1').htt
     nextCursor: hasMore && page.length > 0 ? page[page.length - 1].id : null,
     hasMore: Boolean(hasMore && page.length > 0),
   }
-})
+}
 
-export const getPendingFinancialApproval = functions.region('asia-south1').https.onCall(async (data, context) => {
+export const listPendingFinancialApprovals = functions.region('asia-south1').https.onCall(async (data, context) => {
   requireAdmin(context)
-  const parsed = getPendingFinancialApprovalSchema.safeParse(data ?? {})
+  const parsed = listPendingFinancialApprovalsSchema.safeParse(data ?? {})
   if (!parsed.success) {
     throw new functions.https.HttpsError('invalid-argument', firstZodMessage(parsed.error))
   }
-  const { transactionId } = parsed.data
-  const db = getFirestore()
+  return runListPendingFinancialApprovals(parsed.data)
+})
+
+export async function runGetPendingFinancialApproval(input: { transactionId: string; db?: Firestore }) {
+  const db = input.db ?? getFirestore()
+  const { transactionId } = input
   const [approvalSnap, txSnap] = await Promise.all([
     db.collection('approvalRequests').doc(transactionId).get(),
     db.collection('transactions').doc(transactionId).get(),
@@ -183,4 +180,13 @@ export const getPendingFinancialApproval = functions.region('asia-south1').https
     },
     revalidationNotice: true,
   }
+}
+
+export const getPendingFinancialApproval = functions.region('asia-south1').https.onCall(async (data, context) => {
+  requireAdmin(context)
+  const parsed = getPendingFinancialApprovalSchema.safeParse(data ?? {})
+  if (!parsed.success) {
+    throw new functions.https.HttpsError('invalid-argument', firstZodMessage(parsed.error))
+  }
+  return runGetPendingFinancialApproval(parsed.data)
 })

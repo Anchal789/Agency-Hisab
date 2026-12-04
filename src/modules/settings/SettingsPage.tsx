@@ -12,6 +12,8 @@ import {
   parseProduct,
   PAYMENT_CATEGORIES,
   type LocationDoc,
+  type AgencySettingsDoc,
+  type NamedConfigItem,
   type PaymentCategory,
   type PaymentMethod,
   type PriceRuleDoc,
@@ -19,6 +21,7 @@ import {
   type ReceivingAccount,
   type ReceivingAccountOwnership,
 } from '@shared/models/agency-config'
+import { validateExpenseCategoryIdSet } from '@shared/rules/expenses'
 import {
   isDuplicateAmong,
   locationUniquenessKey,
@@ -72,6 +75,7 @@ export function SettingsPage() {
   const [currency, setCurrency] = useState('INR')
   const [inventoryCutoverDate, setInventoryCutoverDate] = useState('')
   const [methodDraft, setMethodDraft] = useState<DraftNamed>({ name: '', kind: 'cash', active: true })
+  const [categoryDraft, setCategoryDraft] = useState<{ id?: string; name: string }>({ name: '' })
   const [accountDraft, setAccountDraft] = useState<DraftAccount>({
     name: '',
     kind: 'cash',
@@ -139,7 +143,12 @@ export function SettingsPage() {
 
   const configMutation = useMutation({
     mutationFn: manageAgencyConfig,
-    onSuccess: async () => {
+    onSuccess: async (result) => {
+      if (result.items) {
+        queryClient.setQueryData(['settings', 'agency'], (current: AgencySettingsDoc | undefined) =>
+          current ? { ...current, expenseCategories: result.items ?? current.expenseCategories } : current,
+        )
+      }
       toast.success(t('settings.configSaved'))
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ['settings', 'agency'] }),
@@ -149,6 +158,7 @@ export function SettingsPage() {
         queryClient.invalidateQueries({ queryKey: ['godown-config'] }),
       ])
       setMethodDraft({ name: '', kind: 'cash', active: true })
+      setCategoryDraft({ name: '' })
       setAccountDraft({
         name: '',
         kind: 'cash',
@@ -275,6 +285,56 @@ export function SettingsPage() {
       item.id === accountId ? { ...item, active } : item,
     )
     saveNamedList('receiving', next)
+  }
+
+  function categoryError(code: string): string {
+    if (code === 'duplicate_category_name' || code === 'duplicate_category_id') return t('settings.duplicateCategoryName')
+    if (code === 'removed_category_id') return t('settings.categoryIdRemoved')
+    if (code === 'category_reactivation_blocked') return t('settings.categoryReactivateBlocked')
+    if (code === 'too_many_categories') return t('settings.tooManyCategories')
+    return t('settings.categoryNameRequired')
+  }
+
+  function saveExpenseCategories(next: NamedConfigItem[]) {
+    if (!agency) return
+    const check = validateExpenseCategoryIdSet(agency.expenseCategories, next)
+    if (!check.ok) {
+      toast.error(categoryError(check.code))
+      return
+    }
+    for (const previous of agency.expenseCategories) {
+      const row = next.find((item) => item.id === previous.id)
+      if (previous.active === false && row?.active === true) {
+        toast.error(t('settings.categoryReactivateBlocked'))
+        return
+      }
+    }
+    configMutation.mutate({ action: 'setExpenseCategories', payload: { items: next } })
+  }
+
+  function submitExpenseCategory() {
+    if (!agency || configMutation.isPending) return
+    const name = categoryDraft.name.trim()
+    if (name.length < 1 || name.length > 80) {
+      toast.error(t('settings.categoryNameRequired'))
+      return
+    }
+    if (categoryDraft.id) {
+      const current = agency.expenseCategories.find((item) => item.id === categoryDraft.id)
+      if (!current) return
+      saveExpenseCategories(
+        agency.expenseCategories.map((item) => (item.id === current.id ? { ...item, name } : item)),
+      )
+      return
+    }
+    saveExpenseCategories([...agency.expenseCategories, { id: newConfigId('ec'), name, active: true }])
+  }
+
+  function deactivateExpenseCategory(categoryId: string) {
+    if (!agency || configMutation.isPending) return
+    saveExpenseCategories(
+      agency.expenseCategories.map((item) => (item.id === categoryId ? { ...item, active: false } : item)),
+    )
   }
 
   function setMethodActive(methodId: string, active: boolean) {
@@ -431,6 +491,58 @@ export function SettingsPage() {
               </ul>
             )}
           </FormSection>
+
+          {profile?.role === 'admin' ? (
+            <FormSection title={t('settings.expenseCategoriesTitle')} description={t('settings.expenseCategoriesBody')}>
+              <div className="mb-3 grid gap-3 sm:grid-cols-[1fr_auto]">
+                <Input
+                  value={categoryDraft.name}
+                  onChange={(event) => setCategoryDraft((current) => ({ ...current, name: event.target.value }))}
+                  placeholder={t('settings.itemName')}
+                  data-testid="settings-expense-name"
+                />
+                <div className="flex gap-2">
+                  <Button
+                    data-testid="settings-expense-save"
+                    disabled={configMutation.isPending || categoryDraft.name.trim().length < 1}
+                    onClick={submitExpenseCategory}
+                  >
+                    {categoryDraft.id ? t('common.save') : t('common.add')}
+                  </Button>
+                  {categoryDraft.id ? (
+                    <Button
+                      variant="outline"
+                      disabled={configMutation.isPending}
+                      onClick={() => setCategoryDraft({ name: '' })}
+                    >
+                      {t('common.cancel')}
+                    </Button>
+                  ) : null}
+                </div>
+              </div>
+              {agency.expenseCategories.length === 0 ? (
+                <EmptyState title={t('settings.emptyCategories')} />
+              ) : (
+                <ul className="divide-y divide-border rounded-lg border border-border">
+                  {agency.expenseCategories.map((item) => (
+                    <ConfigRow
+                      key={item.id}
+                      title={item.name}
+                      badge={item.active ? t('settings.active') : t('settings.inactive')}
+                      badgeTone={item.active ? 'success' : 'neutral'}
+                      onEdit={() => setCategoryDraft({ id: item.id, name: item.name })}
+                      onDelete={item.active ? () => deactivateExpenseCategory(item.id) : undefined}
+                      deleteLabel={t('settings.deactivate')}
+                      editTestId={`settings-expense-edit-${item.id}`}
+                      deleteTestId={`settings-expense-deactivate-${item.id}`}
+                    />
+                  ))}
+                </ul>
+              )}
+            </FormSection>
+          ) : (
+            <ErrorState title={t('errors.permissionDenied')} description={t('settings.expenseCategoriesDenied')} />
+          )}
 
           <FormSection title={t('settings.receivingAccountsTitle')} description={t('settings.receivingAccountsBody')}>
             <div className="mb-3 space-y-3">
@@ -852,15 +964,21 @@ export function SettingsPage() {
 function ConfigRow({
   title,
   badge,
+  badgeTone = 'info',
   onEdit,
   onDelete,
   deleteLabel,
+  editTestId,
+  deleteTestId,
 }: {
   title: string
   badge?: string
+  badgeTone?: 'success' | 'warning' | 'danger' | 'neutral' | 'info'
   onEdit: () => void
-  onDelete: () => void
+  onDelete?: () => void
   deleteLabel?: string
+  editTestId?: string
+  deleteTestId?: string
 }) {
   const { t } = useTranslation()
   return (
@@ -869,16 +987,18 @@ function ConfigRow({
         <p className="truncate text-sm font-medium">{title}</p>
         {badge ? (
           <div className="mt-1">
-            <StatusBadge tone="info">{badge}</StatusBadge>
+            <StatusBadge tone={badgeTone}>{badge}</StatusBadge>
           </div>
         ) : null}
       </div>
-      <Button variant="outline" size="sm" onClick={onEdit}>
+      <Button variant="outline" size="sm" onClick={onEdit} data-testid={editTestId}>
         {t('common.edit')}
       </Button>
-      <Button variant="outline" size="sm" onClick={onDelete}>
-        {deleteLabel ?? t('common.delete')}
-      </Button>
+      {onDelete ? (
+        <Button variant="outline" size="sm" onClick={onDelete} data-testid={deleteTestId}>
+          {deleteLabel ?? t('common.delete')}
+        </Button>
+      ) : null}
     </li>
   )
 }

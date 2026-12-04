@@ -1,5 +1,7 @@
 import { FieldValue, getFirestore } from 'firebase-admin/firestore'
 import * as functions from 'firebase-functions/v1'
+import type { NamedConfigItem } from '../../../shared/models/agency-config'
+import { validateExpenseCategoryIdSet } from '../../../shared/rules/expenses'
 import {
   locationUniquenessKey,
   normalizeConfigName,
@@ -11,6 +13,39 @@ import { requireAdmin } from '../auth/guards'
 
 function normalizeNameKey(value: string): string {
   return normalizeConfigName(value)
+}
+
+/** Keep every stored id, including a row the display parser would otherwise skip. */
+function readExpenseCategories(value: unknown): NamedConfigItem[] {
+  if (!Array.isArray(value)) return []
+  const items: NamedConfigItem[] = []
+  for (const item of value) {
+    if (!item || typeof item !== 'object') continue
+    const row = item as Record<string, unknown>
+    const id = typeof row.id === 'string' ? row.id.trim() : ''
+    if (!id) continue
+    const name = typeof row.name === 'string' && row.name.trim() ? row.name.trim() : id
+    items.push({ id, name, active: row.active !== false })
+  }
+  return items
+}
+
+function throwExpenseCategoryRule(code: string): never {
+  if (code === 'duplicate_category_id' || code === 'duplicate_category_name') {
+    throw new functions.https.HttpsError('already-exists', 'That expense category is already in the list.', { code })
+  }
+  if (code === 'removed_category_id') {
+    throw new functions.https.HttpsError('failed-precondition', 'An expense category cannot be removed.', { code })
+  }
+  if (code === 'category_reactivation_blocked') {
+    throw new functions.https.HttpsError('failed-precondition', 'An inactive expense category cannot be activated again.', {
+      code,
+    })
+  }
+  if (code === 'too_many_categories') {
+    throw new functions.https.HttpsError('invalid-argument', 'Expense categories are limited to 40.', { code })
+  }
+  throw new functions.https.HttpsError('invalid-argument', 'Check the expense categories and try again.', { code })
 }
 
 async function assertUniqueLocationNameKind(
@@ -102,9 +137,19 @@ export const manageAgencyConfig = functions
         .slice(0, 3)
         .map((issue) => `${issue.path.join('.') || 'form'}: ${issue.message}`)
         .join('; ')
+      const expenseCode = parsed.error.issues.find((issue) =>
+        [
+          'duplicate_category_id',
+          'duplicate_category_name',
+          'invalid_category',
+          'too_many_categories',
+          'removed_category_id',
+        ].includes(issue.message),
+      )?.message
       throw new functions.https.HttpsError(
         'invalid-argument',
         detail ? `Check the settings form and try again: ${detail}` : 'Check the settings form and try again.',
+        expenseCode ? { code: expenseCode } : undefined,
       )
     }
 
@@ -195,6 +240,37 @@ export const manageAgencyConfig = functions
         { merge: true },
       )
       return { ok: true, action }
+    }
+
+    if (action === 'setExpenseCategories') {
+      const proposed = parsed.data.payload.items.map((item) => ({
+        id: item.id,
+        name: item.name,
+        active: item.active,
+      }))
+      const items = await db.runTransaction(async (tx) => {
+        const snap = await tx.get(agencyRef)
+        const current = readExpenseCategories(snap.get('expenseCategories'))
+        const check = validateExpenseCategoryIdSet(current, proposed)
+        if (!check.ok) throwExpenseCategoryRule(check.code)
+        for (const previous of current) {
+          const next = proposed.find((item) => item.id === previous.id)
+          if (previous.active === false && next?.active === true) {
+            throwExpenseCategoryRule('category_reactivation_blocked')
+          }
+        }
+        tx.set(
+          agencyRef,
+          {
+            expenseCategories: proposed,
+            updatedAt: FieldValue.serverTimestamp(),
+            updatedBy: actorUid,
+          },
+          { merge: true },
+        )
+        return proposed
+      })
+      return { ok: true as const, action, items }
     }
 
     if (action === 'upsertLocation') {

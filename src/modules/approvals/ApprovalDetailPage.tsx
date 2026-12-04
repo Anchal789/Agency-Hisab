@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useRef, useState } from 'react'
-import { Link, useParams } from 'react-router'
+import { Link, useParams, useSearchParams } from 'react-router'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import { formatBusinessDate } from '@shared/calculations/business-date'
@@ -20,6 +20,12 @@ import {
   getPendingFinancialApproval,
   rejectFinancialTransaction,
 } from '@/services/api/finance-approvals'
+import { ExpenseApprovalReview } from '@/modules/approvals/ExpenseApprovalReview'
+
+function isUnsupportedApprovalType(error: unknown): boolean {
+  const details = (error as { details?: { code?: string } }).details
+  return details?.code === 'unsupported_type'
+}
 
 function newIdempotencyKey(): string {
   return crypto.randomUUID()
@@ -27,6 +33,14 @@ function newIdempotencyKey(): string {
 
 export function ApprovalDetailPage() {
   const { transactionId = '' } = useParams()
+  const [searchParams] = useSearchParams()
+  if (searchParams.get('kind') === 'expense') {
+    return <ExpenseApprovalReview transactionId={transactionId} />
+  }
+  return <CustomerApprovalDetail transactionId={transactionId} />
+}
+
+function CustomerApprovalDetail({ transactionId }: { transactionId: string }) {
   const { t, i18n } = useTranslation()
   const language = i18n.language === 'hi' ? 'hi' : 'en'
   const queryClient = useQueryClient()
@@ -101,6 +115,10 @@ export function ApprovalDetailPage() {
         <LoadingState label={t('common.loading')} />
       </PageContainer>
     )
+  }
+
+  if (detailQuery.isError && isUnsupportedApprovalType(detailQuery.error)) {
+    return <ExpenseApprovalReview transactionId={transactionId} />
   }
 
   if (detailQuery.isError || !detailQuery.data) {

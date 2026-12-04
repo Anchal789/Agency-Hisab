@@ -17,29 +17,8 @@ import {
   listPendingFinancialApprovals,
   type PendingApprovalListItem,
 } from '@/services/api/finance-approvals'
-
-function formatSubmittedAt(value: unknown, language: string): string {
-  if (!value) return '—'
-  if (
-    typeof value === 'object' &&
-    value !== null &&
-    'toDate' in value &&
-    typeof (value as { toDate: () => Date }).toDate === 'function'
-  ) {
-    try {
-      return (value as { toDate: () => Date }).toDate().toLocaleString(language === 'hi' ? 'hi-IN' : 'en-IN')
-    } catch {
-      return '—'
-    }
-  }
-  if (typeof value === 'string' || typeof value === 'number') {
-    const date = new Date(value)
-    if (!Number.isNaN(date.getTime())) {
-      return date.toLocaleString(language === 'hi' ? 'hi-IN' : 'en-IN')
-    }
-  }
-  return '—'
-}
+import { ExpenseApprovalQueue } from '@/modules/approvals/ExpenseApprovalQueue'
+import { formatSubmittedAt } from '@/modules/approvals/approval-time'
 
 function TypeBadge({ type }: { type: string }) {
   const { t } = useTranslation()
@@ -180,6 +159,7 @@ export function ApprovalsPage() {
     <PageContainer>
       <PageHeader title={t('approvals.title')} description={t('approvals.subtitle')} />
 
+      <section className="space-y-4">
       {listQuery.isLoading ? <LoadingState label={t('common.loading')} /> : null}
 
       {listQuery.isError ? (
@@ -215,6 +195,8 @@ export function ApprovalsPage() {
           ) : null}
         </div>
       ) : null}
+      </section>
+      <ExpenseApprovalQueue />
     </PageContainer>
   )
 }

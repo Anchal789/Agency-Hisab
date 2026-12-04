@@ -1,17 +1,19 @@
-import { FieldValue, getFirestore } from 'firebase-admin/firestore'
+import { FieldValue, getFirestore, type Firestore } from 'firebase-admin/firestore'
 import * as functions from 'firebase-functions/v1'
+import type { CallableContext } from 'firebase-functions/v1/https'
+import { isFinancialDecisionType, type FinancialApprovalDecisionType } from '../../../shared/rules/financial-approvals'
 import { rejectFinancialTransactionSchema } from '../../../shared/schemas/finance-customer-payments'
 import { isAdminRole } from '../../../shared/rules/permissions'
 import { requirePermission } from '../auth/permission-guards'
 import { fail, firstZodMessage, rejectRequestHash } from './customer-payment-core'
 
 /**
- * Stage 5A Admin rejection for pending customer_payment and customer_credit_application.
- * Creates no financial effects. Terminal once rejected.
+ * Admin rejection for pending customer_payment, customer_credit_application, and expense.
+ * Creates no financial effects. Terminal once rejected. Expense rejection does not touch Storage.
  */
 
-function isSupportedRejectType(value: unknown): value is 'customer_payment' | 'customer_credit_application' {
-  return value === 'customer_payment' || value === 'customer_credit_application'
+function isSupportedRejectType(value: unknown): value is FinancialApprovalDecisionType {
+  return typeof value === 'string' && isFinancialDecisionType(value)
 }
 
 type RejectResult = {
@@ -21,24 +23,28 @@ type RejectResult = {
   reason: string
 }
 
-export const rejectFinancialTransaction = functions.region('asia-south1').https.onCall(async (data, context) => {
+export async function authorizeRejectFinancialTransaction(context: CallableContext): Promise<string> {
   const actorUid = await requirePermission(context, 'payments.create')
   if (!context.auth || !isAdminRole(context.auth.token.role)) {
     fail('permission-denied', 'admin_required', 'Only an administrator can reject a financial transaction.')
   }
+  return actorUid
+}
 
-  const parsed = rejectFinancialTransactionSchema.safeParse(data)
-  if (!parsed.success) {
-    throw new functions.https.HttpsError('invalid-argument', firstZodMessage(parsed.error))
-  }
-  const input = parsed.data
+export async function runRejectFinancialTransaction(command: {
+  actorUid: string
+  data: { idempotencyKey: string; transactionId: string; reason: string }
+  db?: Firestore
+}): Promise<{ ok: true } & RejectResult> {
+  const actorUid = command.actorUid
+  const input = command.data
   const hash = rejectRequestHash({
     actorUid,
     transactionId: input.transactionId,
     reason: input.reason,
   })
 
-  const db = getFirestore()
+  const db = command.db ?? getFirestore()
   const result = await db.runTransaction(async (tx): Promise<RejectResult> => {
     const idemRef = db.collection('idempotencyRecords').doc(input.idempotencyKey)
     const idemSnap = await tx.get(idemRef)
@@ -102,7 +108,18 @@ export const rejectFinancialTransaction = functions.region('asia-south1').https.
     if (row.status !== 'pending_approval') {
       fail('failed-precondition', 'transaction_terminal', 'Only a pending transaction can be rejected.')
     }
-    if (approvalSnap.exists && approvalSnap.data()?.status !== 'pending') {
+    if (row.type === 'expense') {
+      const approvalRow = approvalSnap.data() ?? {}
+      if (!approvalSnap.exists) {
+        fail('failed-precondition', 'approval_request_missing', 'Approval request was not found.')
+      }
+      if (approvalRow.type !== 'expense' || approvalRow.transactionId !== input.transactionId) {
+        fail('failed-precondition', 'approval_request_mismatch', 'The approval request does not match this expense.')
+      }
+      if (approvalRow.status !== 'pending') {
+        fail('failed-precondition', 'transaction_terminal', 'Only a pending transaction can be rejected.')
+      }
+    } else if (approvalSnap.exists && approvalSnap.data()?.status !== 'pending') {
       fail('failed-precondition', 'transaction_terminal', 'Only a pending transaction can be rejected.')
     }
 
@@ -150,4 +167,13 @@ export const rejectFinancialTransaction = functions.region('asia-south1').https.
   })
 
   return { ok: true, ...result }
+}
+
+export const rejectFinancialTransaction = functions.region('asia-south1').https.onCall(async (data, context) => {
+  const actorUid = await authorizeRejectFinancialTransaction(context)
+  const parsed = rejectFinancialTransactionSchema.safeParse(data)
+  if (!parsed.success) {
+    throw new functions.https.HttpsError('invalid-argument', firstZodMessage(parsed.error))
+  }
+  return runRejectFinancialTransaction({ actorUid, data: parsed.data })
 })

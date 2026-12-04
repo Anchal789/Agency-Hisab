@@ -80,6 +80,37 @@ describe('agency configuration models', () => {
     ).toBe(true)
   })
 
+  it('accepts an expense category list and rejects a duplicate normalized name', () => {
+    expect(
+      manageAgencyConfigSchema.safeParse({
+        action: 'setExpenseCategories',
+        payload: { items: [{ id: 'cat_tea', name: 'Tea', active: true }] },
+      }).success,
+    ).toBe(true)
+    const duplicate = manageAgencyConfigSchema.safeParse({
+      action: 'setExpenseCategories',
+      payload: {
+        items: [
+          { id: 'cat_tea', name: 'Tea', active: true },
+          { id: 'cat_tea_2', name: ' tea ', active: true },
+        ],
+      },
+    })
+    expect(duplicate.success).toBe(false)
+    expect(
+      manageAgencyConfigSchema.safeParse({
+        action: 'setExpenseCategories',
+        payload: {
+          items: Array.from({ length: 41 }, (_, index) => ({
+            id: `cat_${index}`,
+            name: `Category ${index}`,
+            active: true,
+          })),
+        },
+      }).success,
+    ).toBe(false)
+  })
+
   it('parses location, product and price documents', () => {
     expect(parseLocation('loc1', { name: 'Main Godown', kind: 'godown', active: true })?.name).toBe('Main Godown')
     expect(parseProduct('p1', { name: '14.2 kg', code: 'DOM142', kind: 'cylinder', unit: 'cylinder' })?.code).toBe('DOM142')

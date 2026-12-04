@@ -6,6 +6,7 @@ import {
   normalizePaymentCategory,
   PAYMENT_CATEGORIES,
 } from '../models/agency-config'
+import { validateExpenseCategoryIdSet } from '../rules/expenses'
 import {
   findDuplicateConfigKeyInList,
   paymentMethodUniquenessKey,
@@ -83,6 +84,17 @@ export const setPaymentMethodsSchema = z
     ),
   )
 
+export const setExpenseCategoriesSchema = z
+  .object({
+    items: z.array(namedItemSchema).max(40),
+  })
+  .superRefine((value, ctx) => {
+    const result = validateExpenseCategoryIdSet([], value.items)
+    if (!result.ok) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, message: result.code, path: ['items'] })
+    }
+  })
+
 export const setReceivingAccountsSchema = z
   .object({
     items: z.array(receivingAccountSchema).max(40),
@@ -129,6 +141,7 @@ export const manageAgencyConfigSchema = z.discriminatedUnion('action', [
   z.object({ action: z.literal('updateProfile'), payload: updateAgencyProfileSchema }),
   z.object({ action: z.literal('setPaymentMethods'), payload: setPaymentMethodsSchema }),
   z.object({ action: z.literal('setReceivingAccounts'), payload: setReceivingAccountsSchema }),
+  z.object({ action: z.literal('setExpenseCategories'), payload: setExpenseCategoriesSchema }),
   z.object({ action: z.literal('upsertLocation'), payload: upsertLocationSchema }),
   z.object({ action: z.literal('deleteLocation'), payload: deleteByIdSchema }),
   z.object({ action: z.literal('upsertProduct'), payload: upsertProductSchema }),

@@ -265,6 +265,12 @@ export function canViewHisabBalances(role: AppRole, permissions: PermissionMap):
   return hasStaffPermission(permissions, 'finance.viewBalances')
 }
 
+/** Expense detail — Admin, or staff with expenses.create. Matches getExpense. */
+export function canOpenExpenseDetail(role: AppRole, permissions: PermissionMap): boolean {
+  if (role === 'admin') return true
+  return hasStaffPermission(permissions, 'expenses.create')
+}
+
 /** Financial Opening workflows remain Admin-only. */
 export function canManageFinancialOpening(role: AppRole): boolean {
   return role === 'admin'

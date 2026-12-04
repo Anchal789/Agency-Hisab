@@ -199,6 +199,9 @@ export function MainHisabPage() {
                 <>
                   <div className="min-w-0">
                     <p className="font-medium">{entryLabel(entry, t)}</p>
+                    {entry.entryClass === 'expense' ? (
+                      <p className="text-xs text-muted-foreground">{t('mainHisab.outgoing')}</p>
+                    ) : null}
                     <p className="truncate text-xs text-muted-foreground">
                       {destinationNames.get(entry.accountId) ?? entry.accountId}
                       {entry.transactionId ? ` · ${entry.transactionId.slice(0, 8)}…` : ''}

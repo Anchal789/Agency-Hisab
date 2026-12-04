@@ -84,6 +84,9 @@ describe('Stage 5A Main Hisab and cashbook entry rules', () => {
       hisabLedgerDetailPath({ entryClass: 'fund_transfer_reversal_debit', transactionId: 'xfer_1_reversal' }),
     ).toBe('/hisab/transfers/xfer_1')
     expect(hisabLedgerDetailPath({ entryClass: 'customer_credit_application', transactionId: 'app_1' })).toBeNull()
+    expect(hisabLedgerDetailPath({ entryClass: 'expense', transactionId: 'exp_1' })).toBe('/expenses/exp_1')
+    expect(hisabLedgerDetailPath({ entryClass: 'expense', transactionId: null })).toBeNull()
+    expect(hisabLedgerDetailPath({ entryClass: 'sale_collection', transactionId: 'sale_1' })).toBeNull()
   })
 
   it('caps credit application at available credit and rejects an empty application', () => {

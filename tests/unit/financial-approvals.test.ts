@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import {
+  FINANCIAL_APPROVAL_DECISION_TYPES,
   FINANCIAL_APPROVAL_TYPES,
   isFinancialApprovalType,
+  isFinancialDecisionType,
   isPendingApprovalStatus,
 } from '../../shared/rules/financial-approvals'
 import {
@@ -19,11 +21,20 @@ import { en } from '../../src/i18n/en'
 import { hi } from '../../src/i18n/hi'
 
 describe('Stage 5A financial approvals helpers', () => {
-  it('supports only customer_payment and customer_credit_application', () => {
+  it('keeps expense off the read list and on the decision list', () => {
     expect(FINANCIAL_APPROVAL_TYPES).toEqual(['customer_payment', 'customer_credit_application'])
     expect(APPROVAL_QUEUE_TYPES).toEqual(['customer_payment', 'customer_credit_application'])
+    expect(FINANCIAL_APPROVAL_DECISION_TYPES).toEqual([
+      'customer_payment',
+      'customer_credit_application',
+      'expense',
+    ])
     expect(isFinancialApprovalType('customer_payment')).toBe(true)
     expect(isFinancialApprovalType('customer_credit_application')).toBe(true)
+    expect(isFinancialApprovalType('expense')).toBe(false)
+    expect(isFinancialDecisionType('expense')).toBe(true)
+    expect(isFinancialDecisionType('customer_payment')).toBe(true)
+    expect(isFinancialDecisionType('fund_transfer')).toBe(false)
     expect(isFinancialApprovalType('fund_transfer')).toBe(false)
     expect(isFinancialApprovalType('customer_credit_refund')).toBe(false)
     expect(isFinancialApprovalType('godown_sale')).toBe(false)

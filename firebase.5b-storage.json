@@ -1,0 +1,12 @@
+{
+  "storage": {
+    "rules": "storage.rules"
+  },
+  "emulators": {
+    "storage": { "host": "127.0.0.1", "port": 9198 },
+    "ui": { "enabled": false },
+    "hub": { "port": 4414 },
+    "logging": { "port": 4514 },
+    "singleProjectMode": true
+  }
+}

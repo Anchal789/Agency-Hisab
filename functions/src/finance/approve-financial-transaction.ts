@@ -6,6 +6,8 @@ import {
   type Transaction,
 } from 'firebase-admin/firestore'
 import * as functions from 'firebase-functions/v1'
+import type { CallableContext } from 'firebase-functions/v1/https'
+import { isFinancialDecisionType, type FinancialApprovalDecisionType } from '../../../shared/rules/financial-approvals'
 import { todayHisabBusinessDate } from '../../../shared/rules/hisab-date'
 import { approveFinancialTransactionSchema } from '../../../shared/schemas/finance-customer-payments'
 import { isAdminRole } from '../../../shared/rules/permissions'
@@ -21,9 +23,11 @@ import {
   validateCustomerCreditApplicationInTx,
   validateCustomerPaymentInTx,
 } from './customer-payment-core'
+import { approvePendingExpenseInTx } from './approve-expense'
 
 /**
  * Stage 5A Admin approval for pending customer_payment and customer_credit_application.
+ * Stage 5B adds the expense branch. Payment and credit branches are unchanged.
  * Callback returns a structured outcome so validation_failed can commit lastAttempt.
  */
 
@@ -31,7 +35,7 @@ type ApproveResult = {
   transactionId: string
   reused: boolean
   status: 'posted'
-  type: 'customer_payment' | 'customer_credit_application'
+  type: 'customer_payment' | 'customer_credit_application' | 'expense'
   amountPaise: number
   creditCreatedPaise: number
   businessDate: string
@@ -67,10 +71,22 @@ function writeApprovalIdempotency(
 
 function postedResultFromRow(
   transactionId: string,
-  type: 'customer_payment' | 'customer_credit_application',
+  type: 'customer_payment' | 'customer_credit_application' | 'expense',
   row: DocumentData,
 ): ApproveResult {
   const payload = (row.financePayload ?? {}) as DocumentData
+  if (type === 'expense') {
+    return {
+      transactionId,
+      reused: true,
+      status: 'posted',
+      type,
+      amountPaise: Number(row.amountsPaise?.amountPaise ?? 0),
+      creditCreatedPaise: 0,
+      businessDate: typeof row.businessDate === 'string' ? row.businessDate : '',
+      destinationAccountId: typeof payload.accountId === 'string' ? payload.accountId : '',
+    }
+  }
   if (type === 'customer_credit_application') {
     return {
       transactionId,
@@ -95,23 +111,26 @@ function postedResultFromRow(
   }
 }
 
-function isSupportedApprovalType(
-  value: unknown,
-): value is 'customer_payment' | 'customer_credit_application' {
-  return value === 'customer_payment' || value === 'customer_credit_application'
+function isSupportedApprovalType(value: unknown): value is FinancialApprovalDecisionType {
+  return typeof value === 'string' && isFinancialDecisionType(value)
 }
 
-export const approveFinancialTransaction = functions.region('asia-south1').https.onCall(async (data, context) => {
+export async function authorizeApproveFinancialTransaction(context: CallableContext): Promise<string> {
   const actorUid = await requirePermission(context, 'payments.create')
   if (!context.auth || !isAdminRole(context.auth.token.role)) {
     fail('permission-denied', 'admin_required', 'Only an administrator can approve a financial transaction.')
   }
+  return actorUid
+}
 
-  const parsed = approveFinancialTransactionSchema.safeParse(data)
-  if (!parsed.success) {
-    throw new functions.https.HttpsError('invalid-argument', firstZodMessage(parsed.error))
-  }
-  const input = parsed.data
+export async function runApproveFinancialTransaction(command: {
+  actorUid: string
+  data: { idempotencyKey: string; transactionId: string; note?: string | null }
+  db?: Firestore
+  today?: string
+}): Promise<{ ok: true } & ApproveResult> {
+  const actorUid = command.actorUid
+  const input = command.data
   const note = input.note ?? null
   const hash = approvalRequestHash({
     actorUid,
@@ -119,8 +138,8 @@ export const approveFinancialTransaction = functions.region('asia-south1').https
     note,
   })
 
-  const db = getFirestore()
-  const today = todayHisabBusinessDate()
+  const db = command.db ?? getFirestore()
+  const today = command.today ?? todayHisabBusinessDate()
 
   let outcome: CallbackOutcome
   try {
@@ -214,11 +233,33 @@ export const approveFinancialTransaction = functions.region('asia-south1').https
       }
 
       if (!approvalSnap.exists || approval.status !== 'pending') {
+        if (type === 'expense' && !approvalSnap.exists) {
+          return {
+            outcome: 'terminal',
+            code: 'approval_request_missing',
+            message: 'Approval request was not found.',
+          }
+        }
         return {
           outcome: 'terminal',
           code: 'transaction_terminal',
           message: 'This financial transaction can no longer be approved.',
         }
+      }
+
+      if (type === 'expense') {
+        return approvePendingExpenseInTx(tx, db, {
+          actorUid,
+          idempotencyKey: input.idempotencyKey,
+          transactionId: input.transactionId,
+          note,
+          hash,
+          today,
+          row,
+          approval,
+          txRef,
+          approvalRef,
+        })
       }
 
       const payload = (row.financePayload ?? {}) as DocumentData
@@ -492,4 +533,13 @@ export const approveFinancialTransaction = functions.region('asia-south1').https
     throw new functions.https.HttpsError('already-exists', outcome.message, { code: outcome.code })
   }
   throw new functions.https.HttpsError('failed-precondition', outcome.message, { code: outcome.code })
+}
+
+export const approveFinancialTransaction = functions.region('asia-south1').https.onCall(async (data, context) => {
+  const actorUid = await authorizeApproveFinancialTransaction(context)
+  const parsed = approveFinancialTransactionSchema.safeParse(data)
+  if (!parsed.success) {
+    throw new functions.https.HttpsError('invalid-argument', firstZodMessage(parsed.error))
+  }
+  return runApproveFinancialTransaction({ actorUid, data: parsed.data })
 })

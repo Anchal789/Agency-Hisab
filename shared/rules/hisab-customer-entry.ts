@@ -1,3 +1,5 @@
+import { expenseCashbookDetailPath } from './expenses'
+
 /** Pure Main Hisab / Cashbook helpers for Stage 5A customer money. No Firebase access. */
 
 export type HisabEntryLink = {
@@ -21,6 +23,8 @@ export function isCustomerCreditApplicationCash(entryClass: string): boolean {
 
 export function hisabLedgerDetailPath(entry: HisabEntryLink): string | null {
   if (!entry.transactionId) return null
+  const expensePath = expenseCashbookDetailPath(entry)
+  if (expensePath) return expensePath
   if (entry.entryClass === 'customer_payment' || entry.entryClass === 'customer_credit_refund') {
     return `/hisab/payments/${entry.transactionId}`
   }

@@ -21,6 +21,7 @@ import { AppProviders } from '@/app/providers/AppProviders'
 import { useAuth } from '@/app/providers/AuthProvider'
 import { AdminRoute } from '@/app/routes/AdminRoute'
 import { GuestRoute } from '@/app/routes/GuestRoute'
+import { ExpenseDetailGate } from '@/app/routes/ExpenseDetailGate'
 import { PermissionRoute } from '@/app/routes/PermissionRoute'
 import { ProtectedRoute } from '@/app/routes/ProtectedRoute'
 import { ErrorBoundary } from '@/components/common/ErrorBoundary'
@@ -65,6 +66,7 @@ import { ReceiveCustomerPaymentPage } from '@/modules/finance/ReceiveCustomerPay
 import { CustomerPaymentReceiptPage } from '@/modules/finance/CustomerPaymentReceiptPage'
 import { HisabCashbookPage } from '@/modules/finance/HisabCashbookPage'
 import { MainHisabPage } from '@/modules/finance/MainHisabPage'
+import { ExpenseDetailPage } from '@/modules/expenses/ExpenseDetailPage'
 import { UsersPage } from '@/modules/users/UsersPage'
 import { missingFirebaseEnv } from '@/services/firebase/client'
 
@@ -224,6 +226,9 @@ export function App() {
                 </Route>
                 <Route element={<SettingsGate />}>
                   <Route path="settings" element={<SettingsPage />} />
+                </Route>
+                <Route element={<ExpenseDetailGate />}>
+                  <Route path="expenses/:transactionId" element={<ExpenseDetailPage />} />
                 </Route>
                 <Route element={<HisabViewGate />}>
                   <Route path="hisab" element={<MainHisabPage />} />
